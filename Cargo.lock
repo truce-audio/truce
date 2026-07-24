@@ -4043,6 +4043,7 @@ dependencies = [
  "truce-gui",
  "truce-gui-types",
  "truce-loader",
+ "truce-oversample",
  "truce-params",
  "truce-simd",
  "truce-standalone",
