@@ -34,6 +34,7 @@ members = [
     "crates/truce-simd",
     "crates/truce-font",
     "crates/truce-utils",
+    "crates/truce-sample-loader",
     "examples/truce-example-gain",
     "examples/truce-example-gain-inplace",
     "examples/truce-example-block-gain",
@@ -69,6 +70,7 @@ members = [
     "examples/truce-example-midi-inspector",
     "examples/truce-example-idle-anim",
     "examples/truce-example-stepgate",
+    "examples/truce-example-ir-loader",
 ]
 
 [workspace.package]
@@ -137,6 +139,7 @@ truce-gpu = { version = "7.0.2", path = "crates/truce-gpu" }
 truce-egui = { version = "7.0.2", path = "crates/truce-egui" }
 truce-iced = { version = "7.0.2", path = "crates/truce-iced" }
 truce-simd = { version = "7.0.2", path = "crates/truce-simd" }
+truce-sample-loader = { version = "7.0.2", path = "crates/truce-sample-loader" }
 truce-font = { version = "7.0.2", path = "crates/truce-font" }
 truce-build = { version = "7.0.2", path = "crates/truce-build" }
 truce-shim-types = { version = "7.0.2", path = "crates/truce-shim-types" }
