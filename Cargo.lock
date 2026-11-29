@@ -299,7 +299,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cargo-truce"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "base64 0.22.1",
  "hound",
@@ -2888,14 +2888,14 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reload-fixture-common"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
 ]
 
 [[package]]
 name = "reload-fixture-keep-a"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "reload-fixture-common",
  "truce",
@@ -2904,7 +2904,7 @@ dependencies = [
 
 [[package]]
 name = "reload-fixture-keep-b"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "reload-fixture-common",
  "truce",
@@ -2913,7 +2913,7 @@ dependencies = [
 
 [[package]]
 name = "reload-fixture-reset"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "reload-fixture-common",
  "truce",
@@ -3826,7 +3826,7 @@ dependencies = [
 
 [[package]]
 name = "truce"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce-clap",
  "truce-core",
@@ -3841,7 +3841,7 @@ dependencies = [
 
 [[package]]
 name = "truce-aax"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "crossbeam-queue",
  "truce-aax-bridge",
@@ -3851,11 +3851,11 @@ dependencies = [
 
 [[package]]
 name = "truce-aax-bridge"
-version = "7.0.1"
+version = "7.0.2"
 
 [[package]]
 name = "truce-au"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "cc",
  "crossbeam-queue",
@@ -3866,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "truce-build"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "truce-clap"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "clap-sys",
  "crossbeam-queue",
@@ -3888,7 +3888,7 @@ dependencies = [
 
 [[package]]
 name = "truce-core"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "backtrace",
  "crossbeam-queue",
@@ -3901,7 +3901,7 @@ dependencies = [
 
 [[package]]
 name = "truce-cpu"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "tiny-skia 0.12.0",
  "truce-core",
@@ -3911,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "truce-derive"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3924,7 +3924,7 @@ dependencies = [
 
 [[package]]
 name = "truce-driver"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "hound",
  "truce-core",
@@ -3933,7 +3933,7 @@ dependencies = [
 
 [[package]]
 name = "truce-egui"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "baseview-truce",
  "egui",
@@ -3954,7 +3954,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-arpeggio"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -3973,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-block-drywet"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -3993,7 +3993,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-block-gain"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4013,7 +4013,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-block-gate"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4033,7 +4033,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-block-saturate"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4053,7 +4053,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-block-surround-meter"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4073,7 +4073,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-block-widen"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4093,7 +4093,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-cc-filter"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4112,7 +4112,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-chord"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4131,7 +4131,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-dasp-bitcrusher"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "dasp_sample",
  "truce",
@@ -4151,7 +4151,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-envelope"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4169,7 +4169,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-eq"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "biquad",
  "num-traits",
@@ -4192,7 +4192,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-fundsp-reverb-simple"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "fundsp",
  "truce",
@@ -4212,7 +4212,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-fundsp-reverb-worker"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "crossbeam-queue",
  "fundsp",
@@ -4233,7 +4233,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-gain"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "hound",
  "truce",
@@ -4254,7 +4254,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-gain-egui"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "egui",
  "truce",
@@ -4274,7 +4274,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-gain-egui-aspect"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "egui",
  "truce",
@@ -4294,7 +4294,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-gain-iced"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4313,7 +4313,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-gain-inplace"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4332,7 +4332,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-gui-zoo"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4351,7 +4351,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-gui-zoo-egui"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "egui",
  "png 0.17.16",
@@ -4372,7 +4372,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-gui-zoo-iced"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "png 0.17.16",
  "truce",
@@ -4392,7 +4392,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-idle-anim"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4411,7 +4411,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-midi-inspector"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "crossbeam-queue",
  "truce",
@@ -4431,7 +4431,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-mpe-spreader"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4449,7 +4449,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-mpe-synth"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4468,7 +4468,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-multiport"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "hound",
  "truce",
@@ -4488,7 +4488,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-sidechain"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4507,7 +4507,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-state"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "egui",
  "truce",
@@ -4527,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-stepgate"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4546,7 +4546,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-stereo-utility"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4565,7 +4565,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-synth"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4586,7 +4586,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-sysex-echo"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4604,7 +4604,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-transpose"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce",
  "truce-aax",
@@ -4623,7 +4623,7 @@ dependencies = [
 
 [[package]]
 name = "truce-example-tremolo"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "egui",
  "truce",
@@ -4643,7 +4643,7 @@ dependencies = [
 
 [[package]]
 name = "truce-font"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "skrifa 0.43.2",
  "tiny-skia 0.12.0",
@@ -4651,7 +4651,7 @@ dependencies = [
 
 [[package]]
 name = "truce-gpu"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "baseview-truce",
  "bytemuck",
@@ -4668,7 +4668,7 @@ dependencies = [
 
 [[package]]
 name = "truce-gui"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "baseview-truce",
  "log",
@@ -4691,7 +4691,7 @@ dependencies = [
 
 [[package]]
 name = "truce-gui-types"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "objc2",
  "truce-core",
@@ -4699,7 +4699,7 @@ dependencies = [
 
 [[package]]
 name = "truce-gui-utils"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "objc",
  "raw-window-handle 0.5.2",
@@ -4708,7 +4708,7 @@ dependencies = [
 
 [[package]]
 name = "truce-iced"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "baseview-truce",
  "iced_core",
@@ -4732,7 +4732,7 @@ dependencies = [
 
 [[package]]
 name = "truce-loader"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "crc32fast",
  "libloading 0.9.1",
@@ -4746,7 +4746,7 @@ dependencies = [
 
 [[package]]
 name = "truce-loader-tests"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "crossbeam-queue",
  "reload-fixture-common",
@@ -4760,14 +4760,14 @@ dependencies = [
 
 [[package]]
 name = "truce-params"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "bitflags 2.13.2",
 ]
 
 [[package]]
 name = "truce-plugin"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "truce-core",
  "truce-gui-types",
@@ -4776,11 +4776,11 @@ dependencies = [
 
 [[package]]
 name = "truce-shim-types"
-version = "7.0.1"
+version = "7.0.2"
 
 [[package]]
 name = "truce-simd"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "criterion",
  "truce-core",
@@ -4790,7 +4790,7 @@ dependencies = [
 
 [[package]]
 name = "truce-standalone"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "baseview-truce",
  "cpal",
@@ -4813,7 +4813,7 @@ dependencies = [
 
 [[package]]
 name = "truce-test"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "png 0.18.1",
  "toml",
@@ -4827,11 +4827,11 @@ dependencies = [
 
 [[package]]
 name = "truce-utils"
-version = "7.0.1"
+version = "7.0.2"
 
 [[package]]
 name = "truce-vst2"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "cc",
  "crossbeam-queue",
@@ -4841,7 +4841,7 @@ dependencies = [
 
 [[package]]
 name = "truce-vst3"
-version = "7.0.1"
+version = "7.0.2"
 dependencies = [
  "cc",
  "crossbeam-queue",
