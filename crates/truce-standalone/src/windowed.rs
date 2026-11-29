@@ -735,14 +735,20 @@ where
     // from the API name; hence the function-level allow.
     #[allow(clippy::items_after_statements)]
     fn on_event(&mut self, window: &mut Window, event: Event) -> EventStatus {
+        // On macOS the editor opens once its view is in a window (#234);
+        // until then a resize isn't forwarded, so `set_size` never runs
+        // on an unopened editor. `on_frame` polls the window size once
+        // it has opened and forwards any difference.
         #[cfg(target_os = "macos")]
-        self.open_pending(window);
+        let opened = self.open_pending(window);
+        #[cfg(not(target_os = "macos"))]
+        let opened = true;
         // OS-driven resize (user dragged the window edge): forward to
         // the editor so the child surface follows the outer frame.
         // `current_size` suppresses the round-trip when the resize
         // originated from our own `request_resize` path - in that
         // case `on_frame` already called `editor.set_size`.
-        if let Event::Window(baseview::WindowEvent::Resized(info)) = &event {
+        if opened && let Event::Window(baseview::WindowEvent::Resized(info)) = &event {
             let phys = info.physical_size();
             let scale = info.scale();
             // Hand the editor's logical min/max bounds and cell-step
