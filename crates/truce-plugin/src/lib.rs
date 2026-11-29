@@ -352,6 +352,16 @@ macro_rules! plugin_logic_leaf_trait {
             /// plugin lock, so saving state while audio runs never stalls
             /// the audio thread.
             ///
+            /// **What a save sees.** The slot is refreshed when something
+            /// that owns the plugin runs: once at creation, after each
+            /// block, after a state load, and on activate / deactivate. A
+            /// host save never runs this itself, so state that changes
+            /// while none of those run - a value the editor writes while
+            /// the plugin is deactivated - isn't in a save until the next
+            /// one does. Keep state the editor writes in `#[persist]`
+            /// fields on the params struct instead: a save reads those
+            /// directly, so they're always current, active or not.
+            ///
             /// **Default.** Delegates to [`Self::save_state`], so a plugin
             /// that overrides only the legacy `save_state` still publishes
             /// through this slot - at the cost of running `save_state` on
