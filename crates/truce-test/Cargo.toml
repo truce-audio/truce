@@ -14,6 +14,7 @@ truce-params = { workspace = true }
 truce-plugin = { workspace = true }
 truce-driver = { workspace = true }
 truce-build = { workspace = true }
+truce-utils = { workspace = true }
 png = "0.18"
 toml = { workspace = true }
 

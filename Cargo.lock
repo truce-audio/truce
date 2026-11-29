@@ -4822,6 +4822,7 @@ dependencies = [
  "truce-driver",
  "truce-params",
  "truce-plugin",
+ "truce-utils",
 ]
 
 [[package]]

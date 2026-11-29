@@ -708,7 +708,8 @@ impl<P: PluginExport> PluginDriver<P> {
         self
     }
 
-    /// Restore an in-memory `.pluginstate` envelope via
+    /// Restore in-memory saved state (a `.trucepreset`, or a legacy bare
+    /// `.pluginstate` envelope) via
     /// `state::restore_plugin` at the same lifecycle point as
     /// [`Self::state_file`] (after init/reset, before `set_param`
     /// shortcuts and `setup`). Use when the test already has the
@@ -719,8 +720,9 @@ impl<P: PluginExport> PluginDriver<P> {
         self
     }
 
-    /// Read a `.pluginstate` file (the standalone host's `Cmd+S`
-    /// save format) and restore it via `state::restore_plugin`
+    /// Read a saved-state file - the `.trucepreset` the standalone host's
+    /// Cmd/Ctrl+S writes, or a legacy `.pluginstate` - and restore it via
+    /// `state::restore_plugin`
     /// after init/reset and before any `set_param` overrides /
     /// `setup` closure. Path is resolved relative to
     /// `manifest_dir`, or used as-is if absolute.
@@ -803,7 +805,8 @@ impl<P: PluginExport> PluginDriver<P> {
                 })),
                 None => None,
             };
-        // `state_bytes` is a full `.pluginstate` envelope, not the bare
+        // `state_bytes` is a saved-state file (a `.trucepreset` or a
+        // bare envelope), not the bare
         // `save_state` extra blob. Restore through the envelope so
         // params + persist land; handing the raw bytes to `load_state`
         // would render defaults and reject the envelope as malformed.

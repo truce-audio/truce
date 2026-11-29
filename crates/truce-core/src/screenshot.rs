@@ -79,8 +79,8 @@ pub fn render_pixels<P: PluginExport>() -> (Vec<u8>, u32, u32) {
     render_pixels_for::<P>(&mut plugin)
 }
 
-/// Construct `P`, optionally restore a saved-state envelope
-/// (`.pluginstate` bytes), then render at the default screenshot
+/// Construct `P`, optionally restore saved state (a `.trucepreset` or a
+/// bare `.pluginstate` envelope), then render at the default screenshot
 /// scale. Used by the `__truce_screenshot` FFI so `cargo truce
 /// screenshot --state` can capture the editor under arbitrary
 /// pre-saved state without needing a test harness.
@@ -100,8 +100,9 @@ pub fn render_with_state_at_scale<P: PluginExport>(
 ) -> (Vec<u8>, u32, u32) {
     let mut plugin = P::create();
     plugin.init();
-    // `state` is a full `.pluginstate` envelope (magic + version +
-    // plugin-id + param block + extra + persist), not the bare
+    // `state` is a full saved state (an envelope - magic + version +
+    // plugin-id + param block + extra + persist - possibly inside a
+    // `.trucepreset`), not the bare
     // `save_state` extra blob. `restore_plugin` parses the envelope
     // and restores params + persist before forwarding the extra to
     // `load_state`; passing the raw bytes to `load_state` would render
