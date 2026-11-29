@@ -2528,14 +2528,7 @@ fn register_vst3_inner<P: PluginExport>(num_inputs: u32, num_outputs: u32) {
         if pi.flags.contains(ParamFlags::IS_BYPASS) {
             flags |= VST3_PARAM_IS_BYPASS;
         }
-        // An enum is a named, indexed value list: `kIsList` makes the host
-        // render a value dropdown (populated via `getParamStringByValue`)
-        // instead of a knob. Discreteness for int / discrete-float params
-        // is carried by the `step_count` descriptor field below, which is
-        // what VST3 reads for step navigation - there's no separate flag.
-        if matches!(pi.range, ParamRange::Enum { .. }) {
-            flags |= VST3_PARAM_IS_LIST;
-        }
+        flags |= range_flags(&pi.range);
         let step_count = pi.range.step_count();
 
         param_descs.push(Vst3ParamDescriptor {
@@ -2985,6 +2978,53 @@ mod channel_limit_tests {
         let (max_in, _) = max_layout_channels(&[layout]);
         assert_eq!(max_in, 34);
         assert!(max_in > VST3_MAX_CHANNELS_PER_DIRECTION);
+    }
+}
+
+/// The VST3 flags a parameter's range implies. An enum is a named, indexed
+/// value list: `kIsList` makes the host render a value dropdown (populated
+/// via `getParamStringByValue`) instead of a knob. Decided by the range's
+/// shape ([`ParamRange::base`]), so a reversed enum stays a list:
+/// reversing flips the axis, not what the values are. Discreteness for
+/// int / discrete-float params is carried by the descriptor's
+/// `step_count`, which VST3 reads for step navigation - there's no
+/// separate flag.
+fn range_flags(range: &ParamRange) -> i32 {
+    match range.base() {
+        ParamRange::Enum { .. } => VST3_PARAM_IS_LIST,
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod range_flag_tests {
+    use super::{ParamRange, VST3_PARAM_IS_LIST, range_flags};
+
+    static ENUM: ParamRange = ParamRange::Enum { count: 4 };
+    static DISCRETE: ParamRange = ParamRange::Discrete { min: 0, max: 3 };
+    static LINEAR: ParamRange = ParamRange::Linear { min: 0.0, max: 1.0 };
+
+    #[test]
+    fn a_list_is_an_enum_reversed_or_not() {
+        assert_eq!(range_flags(&ENUM), VST3_PARAM_IS_LIST);
+        assert_eq!(
+            range_flags(&ParamRange::Reversed(&ENUM)),
+            VST3_PARAM_IS_LIST
+        );
+        assert_eq!(range_flags(&DISCRETE), 0);
+        assert_eq!(range_flags(&ParamRange::Reversed(&DISCRETE)), 0);
+        assert_eq!(range_flags(&LINEAR), 0);
+    }
+
+    /// The step count VST3 reads for discrete navigation comes through
+    /// the reversal too.
+    #[test]
+    fn reversing_keeps_the_step_count() {
+        assert_eq!(ParamRange::Reversed(&ENUM).step_count(), ENUM.step_count());
+        assert_eq!(
+            ParamRange::Reversed(&DISCRETE).step_count(),
+            DISCRETE.step_count()
+        );
     }
 }
 

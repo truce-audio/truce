@@ -7,7 +7,7 @@ Notable changes per release.
 - Params: `#[nested]` array lengths can be consts (#229); LV2 still needs a literal.
 - Editors: macOS opens the editor once its view is in a window (#234), and AU v3 drives `Editor::idle`.
 - Editors: a resizable built-in grid's minimum height is its shortest layout's, not its narrowest's, so a window dragged larger no longer jumps taller than the screen (the GUI Zoo GPU standalone grew to 1353 px).
-- CLAP: reversed discrete and enum parameters report as stepped.
+- CLAP, VST3: reversed discrete and enum parameters keep their stepped / list flags.
 - CLAP: plugins no longer need a `clap-sys` dependency, so any version of it in theirs is fine (#258).
 - Standalone (Linux): a held QWERTY key no longer retriggers its note (#255).
 - CLI: `cargo truce package --assemble-from <DIR>` builds installers from existing bundles (e.g. signed elsewhere), packaged as found; macOS and Linux gain `--no-installer` to stage them.
