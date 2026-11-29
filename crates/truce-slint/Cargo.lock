@@ -5014,7 +5014,6 @@ dependencies = [
 name = "truce-example-gain-slint"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "slint",
  "truce",
  "truce-aax",
@@ -5035,7 +5034,6 @@ dependencies = [
 name = "truce-example-gui-zoo-slint"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "i-slint-core",
  "slint",
  "truce",

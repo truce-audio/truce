@@ -65,8 +65,8 @@ def rewrite_line(line: str, truce_crates: str) -> tuple[str, bool]:
     text and a flag indicating whether anything changed.
 
     Only lines whose left-hand key starts with `truce` are touched.
-    Commented lines pass through. Non-truce deps (clap-sys, the
-    `[package].version` field, etc.) pass through.
+    Commented lines pass through. Non-truce deps (third-party crates,
+    the `[package].version` field, etc.) pass through.
     """
     stripped = line.lstrip()
     if stripped.startswith("#"):

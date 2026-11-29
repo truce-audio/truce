@@ -18,6 +18,11 @@
 
 #[doc(hidden)]
 pub mod __macro_deps {
+    // `export_clap!` names clap-sys through here, so it resolves to the
+    // version this crate is built against - not whatever `clap_sys` the
+    // plugin crate happens to depend on (a clap-sys 0.6 there broke the
+    // expansion with mismatched types).
+    pub use clap_sys;
     pub use truce_core;
 }
 
@@ -4394,16 +4399,18 @@ macro_rules! export_clap {
             use std::ptr;
             use std::sync::OnceLock;
 
-            use ::clap_sys::entry::clap_plugin_entry;
-            use ::clap_sys::factory::plugin_factory::{
+            use ::truce_clap::__macro_deps::clap_sys::entry::clap_plugin_entry;
+            use ::truce_clap::__macro_deps::clap_sys::factory::plugin_factory::{
                 CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory,
             };
-            use ::clap_sys::factory::preset_discovery::{
+            use ::truce_clap::__macro_deps::clap_sys::factory::preset_discovery::{
                 CLAP_PRESET_DISCOVERY_FACTORY_ID, CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT,
             };
-            use ::clap_sys::host::clap_host;
-            use ::clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
-            use ::clap_sys::version::CLAP_VERSION;
+            use ::truce_clap::__macro_deps::clap_sys::host::clap_host;
+            use ::truce_clap::__macro_deps::clap_sys::plugin::{
+                clap_plugin, clap_plugin_descriptor,
+            };
+            use ::truce_clap::__macro_deps::clap_sys::version::CLAP_VERSION;
 
             use ::truce_clap::__macro_deps::truce_core::plugin::PluginRuntime;
             use ::truce_clap::DescriptorHolder;

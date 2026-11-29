@@ -1831,7 +1831,6 @@ dependencies = [
 name = "truce-example-gui-zoo-gpu"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
