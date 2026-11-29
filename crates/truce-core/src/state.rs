@@ -330,6 +330,12 @@ pub fn snapshot_plugin<P: PluginExport>(plugin: &P) -> Vec<u8> {
 /// (or, when the envelope carries none, the plugin's `default_extra`) to
 /// `Plugin::load_state`.
 ///
+/// `bytes` is a bare state envelope (a legacy `.pluginstate`) or a
+/// `.trucepreset` - the standalone's Cmd/Ctrl+S save, preset metadata
+/// wrapping the same envelope - which is unwrapped first. So a test's
+/// `state_file`, `cargo truce screenshot --state` and the standalone's
+/// `--state` all take either.
+///
 /// # Errors
 ///
 /// Returns [`RestoreError::Invalid`] if the magic / version /
@@ -337,6 +343,8 @@ pub fn snapshot_plugin<P: PluginExport>(plugin: &P) -> Vec<u8> {
 /// successful return guarantees the params and (optional) extra
 /// payload were forwarded to the plugin.
 pub fn restore_plugin<P: PluginExport>(plugin: &mut P, bytes: &[u8]) -> Result<(), RestoreError> {
+    let preset = truce_utils::preset::parse_preset_file(bytes).map(|(_, envelope)| envelope);
+    let bytes = preset.as_deref().unwrap_or(bytes);
     let id = hash_plugin_id(P::info().clap_id);
     let s = with_default_extra::<P>(deserialize_state(bytes, id).ok_or(RestoreError::Invalid)?);
     plugin.params().restore_values(&s.params);

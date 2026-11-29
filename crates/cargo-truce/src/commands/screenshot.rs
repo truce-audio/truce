@@ -3,7 +3,7 @@
 //!
 //! Self-contained: works on any crate built with `truce::plugin!`,
 //! whether or not it has any tests. The CLI dlopens the plugin's
-//! cdylib, optionally loads a `.pluginstate` blob, calls the hidden
+//! cdylib, optionally loads a saved-state file, calls the hidden
 //! `__truce_screenshot` FFI, and writes the result to a path the
 //! user picks (or a sensible default).
 //!
@@ -11,7 +11,8 @@
 //! - `-p <crate>` - pick one plugin from a multi-plugin truce.toml.
 //! - `--out <path>` - output path (CWD-relative, or absolute).
 //!   Required. The CLI never picks a path on the author's behalf.
-//! - `--state <path>` - load a `.pluginstate` blob before rendering.
+//! - `--state <path>` - load saved state (a `.trucepreset`, or a legacy
+//!   `.pluginstate`) before rendering.
 //!   Path is CWD-relative or absolute.
 //! - `--check` - diff against the existing baseline; exit non-zero
 //!   on regression. Strict pixel match - every host gates the same
@@ -228,7 +229,7 @@ fn cdylib_path(root: &Path, crate_name: &str, debug: bool) -> PathBuf {
 }
 
 /// dlopen the cdylib, look up `__truce_screenshot`, render with
-/// optional `.pluginstate` bytes, write the PNG to `out_path`.
+/// optional saved-state bytes, write the PNG to `out_path`.
 ///
 /// # Safety
 /// The library at `lib_path` must export the symbol with the FFI
@@ -339,7 +340,7 @@ fn print_help() {
     eprintln!(
         "\
 Usage: cargo truce screenshot --out <path> [-p <crate>]
-                              [--state <path.pluginstate>] [--check]
+                              [--state <path.trucepreset>] [--check]
                               [--scale <f64>] [--debug]
                               [--ios]
 
@@ -354,9 +355,9 @@ Required:
 Options:
   -p <crate>       Plugin crate name. Required for multi-plugin
                    projects (each plugin gets its own --out path).
-  --state <path>   Load a `.pluginstate` blob (the file format the
-                   standalone host's Cmd+S / Ctrl+S writes) before
-                   rendering. CWD-relative or absolute.
+  --state <path>   Load saved state before rendering: the `.trucepreset`
+                   the standalone host's Cmd+S / Ctrl+S writes, or a
+                   legacy `.pluginstate`. CWD-relative or absolute.
   --scale <f64>    Render scale. Defaults to the plugin's
                    `DEFAULT_SCREENSHOT_SCALE` (currently 2.0) so
                    reference PNGs render at identical dimensions on

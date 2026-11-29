@@ -164,7 +164,7 @@ macro_rules! __plugin_impl {
 
         /// FFI export driven by `cargo truce screenshot`. Renders
         /// the plugin's editor (optionally after loading a
-        /// `.pluginstate` blob) and writes the PNG to the caller-
+        /// `.trucepreset` / `.pluginstate`) and writes the PNG to the caller-
         /// specified path. Returns 0 on success, non-zero on
         /// failure (error message is printed to stderr).
         ///
@@ -189,7 +189,8 @@ macro_rules! __plugin_impl {
         /// # Safety
         /// - `state_ptr` may be null when `state_len == 0`.
         /// - `state_ptr` (if non-null) must point to `state_len`
-        ///   readable bytes (the contents of a `.pluginstate` file).
+        ///   readable bytes (the contents of a `.trucepreset` or
+        ///   `.pluginstate` file).
         /// - `out_path_ptr` must point to `out_path_len` valid
         ///   UTF-8 bytes - the absolute path the caller wants the
         ///   PNG written to.

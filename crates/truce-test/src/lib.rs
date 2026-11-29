@@ -63,14 +63,14 @@ pub use truce_core::editor::for_test_params;
 
 /// Construct a [`PluginDriver`] for the given plugin type, with
 /// `manifest_dir` wired to the calling crate's `CARGO_MANIFEST_DIR`.
-/// That lets `.state_file("test_states/foo.pluginstate")` resolve
+/// That lets `.state_file("test_states/foo.trucepreset")` resolve
 /// against the crate's own directory regardless of where `cargo
 /// test` was launched.
 ///
 /// ```ignore
 /// truce_test::driver!(MyPlugin)
 ///     .duration(Duration::from_millis(100))
-///     .state_file("test_states/preset.pluginstate")
+///     .state_file("test_states/preset.trucepreset")
 ///     .run();
 /// ```
 #[macro_export]
@@ -159,7 +159,9 @@ pub fn assert_state_migration_rejected<P: PluginExport>(
 /// Assert state save/load round-trips correctly.
 ///
 /// Saves state, creates a new instance, loads state, and verifies
-/// all parameter values match.
+/// all parameter values match - from the bare state envelope and from
+/// the same envelope inside a `.trucepreset`, the file the standalone
+/// host's Cmd/Ctrl+S writes and `state_file` loads.
 ///
 /// # Panics
 ///
@@ -169,10 +171,19 @@ pub fn assert_state_migration_rejected<P: PluginExport>(
 pub fn assert_state_round_trip<P: PluginExport>() {
     let plugin = P::create();
     let blob = state::snapshot_plugin(&plugin);
+    let preset =
+        truce_utils::preset::write_preset_file(&truce_utils::preset::PresetMeta::default(), &blob);
+    for (what, bytes) in [("state envelope", &blob), ("`.trucepreset`", &preset)] {
+        let mut restored = P::create();
+        state::restore_plugin(&mut restored, bytes)
+            .unwrap_or_else(|e| panic!("restore_plugin failed on a {what}: {e}"));
+        assert_params_match(&plugin, &restored);
+    }
+}
 
-    let mut plugin2 = P::create();
-    state::restore_plugin(&mut plugin2, &blob).expect("restore_plugin failed");
-
+/// Every parameter of `restored` holds `source`'s value.
+fn assert_params_match<P: PluginExport>(source: &P, restored: &P) {
+    let (plugin, plugin2) = (source, restored);
     let param_infos = plugin.params().param_infos();
     for pi in &param_infos {
         // `get_plain` returns `None` if the param id was dropped during
@@ -765,11 +776,11 @@ type SetupFn<P> = Box<dyn FnOnce(&mut P)>;
 ///         .run();
 /// }
 ///
-/// // Pre-saved state from the standalone host's Cmd+S.
+/// // Pre-saved state from the standalone host's Cmd/Ctrl+S.
 /// #[test]
 /// fn screenshot_evening() {
 ///     truce_test::screenshot!(Plugin, "screenshots/evening.png")
-///         .state_file("test_states/evening.pluginstate")
+///         .state_file("test_states/evening.trucepreset")
 ///         .run();
 /// }
 /// ```
@@ -788,7 +799,8 @@ pub struct ScreenshotTest<P: PluginExport> {
     /// reference by more than this. `0` = strict (any byte
     /// difference counts).
     pixel_threshold: u8,
-    /// `.pluginstate` bytes loaded after init, before `set_param`
+    /// Saved-state bytes (a `.trucepreset` or a bare `.pluginstate`
+    /// envelope) loaded after init, before `set_param`
     /// shortcuts and `setup` closure.
     state_bytes: Option<Vec<u8>>,
     /// `.set_param(id, v)` shortcuts - applied after state load,
@@ -853,8 +865,9 @@ impl<P: PluginExport> ScreenshotTest<P> {
         self
     }
 
-    /// Read a `.pluginstate` file (the standalone host's `Cmd+S`
-    /// save format) and apply it via `plugin.load_state(&bytes)`
+    /// Read a saved-state file - the `.trucepreset` the standalone host's
+    /// Cmd/Ctrl+S writes, or a legacy `.pluginstate` - and restore it via
+    /// `state::restore_plugin`
     /// after init and before any `set_param` overrides / `setup`
     /// closure. Path is resolved relative to the crate's manifest
     /// dir, or used as-is if absolute.
@@ -940,7 +953,8 @@ impl<P: PluginExport> ScreenshotTest<P> {
 
         let mut plugin = P::create();
         plugin.init();
-        // `state_bytes` is a full `.pluginstate` envelope, not the bare
+        // `state_bytes` is a saved-state file (a `.trucepreset` or a
+        // bare envelope), not the bare
         // `save_state` extra blob. Restore through the envelope so
         // params + persist land; handing the raw bytes to `load_state`
         // would render defaults and reject the envelope as malformed.
