@@ -857,9 +857,14 @@ impl GridLayout {
         self.height = if self.max_size.1 == u32::MAX {
             target_h.max(grid_h)
         } else {
-            // The content height wins over the maximum, so nothing is
-            // clipped even if the maximum were short of it.
-            target_h.min(self.max_snapped_size().1).max(grid_h)
+            // The most rows allowed at the current column count, not
+            // `max_snapped_size`'s height: that also covers the narrowest
+            // layout's wrap, which at a wider width is empty canvas. The
+            // content height wins over the maximum, so nothing is clipped.
+            self.rows = self.max_size.1.max(1);
+            let (_, max_h) = self.compute_size();
+            self.rows = new_rows;
+            target_h.min(max_h).max(grid_h)
         };
         (self.width, self.height)
     }
@@ -1468,6 +1473,25 @@ mod tests {
             g.width > two_col_w,
             "resizable layout keeps declared-cols width extension"
         );
+    }
+
+    /// At its widest, a grid can't be dragged past `max_size`'s rows:
+    /// the host's maximum also covers the narrowest layout's wrap, but at
+    /// the widest width that would be empty canvas below the grid.
+    #[test]
+    fn refit_rows_caps_at_max_rows_for_the_current_width() {
+        let mut g = GridLayout::build(vec![widgets(auto_widgets(12))])
+            .with_cols(8)
+            .resizable(true)
+            .min_size((2, 1))
+            .max_size((8, 3));
+        let max = g.max_snapped_size();
+        g.refit_cols(max.0);
+        let mut at_max_rows = g.clone();
+        at_max_rows.rows = 3;
+        let (_, grid_h) = at_max_rows.compute_size();
+        assert!(grid_h < max.1, "the envelope covers the narrow wrap");
+        assert_eq!(g.refit_rows(100_000).1, grid_h);
     }
 
     #[test]
