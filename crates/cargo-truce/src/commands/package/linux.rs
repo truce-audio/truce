@@ -228,6 +228,7 @@ pub(crate) fn cmd_package_linux(
                 bundles_dir: bundles_root.clone(),
                 manifest,
                 built: !no_build,
+                requested: formats.is_some(),
             },
         )]
     } else {
@@ -242,6 +243,7 @@ pub(crate) fn cmd_package_linux(
                     bundles_dir: dir,
                     manifest,
                     built: !no_build,
+                    requested: formats.is_some(),
                 },
             ));
         }
@@ -348,11 +350,14 @@ enum Source {
     /// A build's bundles: `target/bundles[/<triple>]/` and its manifest.
     /// `built` is whether this run built them; the manifest also keeps
     /// earlier builds' entries, so then only each plugin's formats are
-    /// taken from it (with `--no-build`, everything it lists).
+    /// taken from it (with `--no-build`, everything it lists). `requested`
+    /// is whether `--formats` chose them, which also decides whether a
+    /// standalone staged there ships (see [`Wanted::standalone`]).
     Build {
         bundles_dir: PathBuf,
         manifest: BundleManifest,
         built: bool,
+        requested: bool,
     },
     /// `--assemble-from <DIR>`: per-plugin trees an earlier run staged
     /// (`--no-installer` leaves them in
@@ -391,8 +396,13 @@ fn stage_plugin(
             bundles_dir,
             manifest,
             built,
+            requested,
         } => {
-            let only = built.then(|| ctx.formats.of(plugin));
+            let mine = ctx.formats.of(plugin);
+            let wanted = Wanted {
+                bundles: built.then_some(mine),
+                standalone: !requested || mine.contains(&PkgFormat::Standalone),
+            };
             stage_plugin_payload(
                 ctx.root,
                 ctx.config,
@@ -400,7 +410,7 @@ fn stage_plugin(
                 staging,
                 bundles_dir,
                 manifest,
-                only,
+                &wanted,
             )
         }
         Source::Assembled { from, requested } => {
@@ -579,11 +589,25 @@ struct BundleEntry {
     name: String,
 }
 
+/// Which of what a build left in `target/bundles/` a run packages for one
+/// plugin. Both it and `cargo truce run` add to that directory without
+/// clearing it, so anything a previous run left there is stale unless
+/// this run asks for it.
+struct Wanted<'a> {
+    /// The manifest bundles to keep, or `None` for everything it lists
+    /// (`--no-build`).
+    bundles: Option<&'a [PkgFormat]>,
+    /// Whether a staged standalone ships: when `--formats` names the
+    /// formats, only if it names the standalone; without it, whatever
+    /// `cargo truce run` left, as `cargo truce build` never makes one.
+    standalone: bool,
+}
+
 /// Stage one plugin's bundles + standalone into `<staging>/` and
 /// return a summary for install.sh generation.
 ///
 /// Reads the build manifest written by `cargo truce build` to find
-/// what bundles to copy, keeping only the formats in `only` when given;
+/// what bundles to copy, keeping only what `wanted` asks for;
 /// if the manifest lists nothing for this
 /// plugin and the plugin has no standalone either, that's a hard
 /// error rather than a silent skip - empty plugin payloads ship
@@ -595,7 +619,7 @@ fn stage_plugin_payload(
     staging: &Path,
     bundles_dir: &Path,
     manifest: &BundleManifest,
-    only: Option<&[PkgFormat]>,
+    wanted: &Wanted<'_>,
 ) -> Result<PluginSummary, CargoTruceError> {
     let mut bundles = Vec::new();
 
@@ -608,7 +632,7 @@ fn stage_plugin_payload(
     for entry in manifest.bundles_for_plugin(&plugin.crate_name) {
         // An entry a previous build left for a format this run doesn't
         // package for the plugin.
-        if only.is_some_and(|only| {
+        if wanted.bundles.is_some_and(|only| {
             !only
                 .iter()
                 .any(|f| manifest_slug(f) == Some(entry.format.as_str()))
@@ -692,7 +716,11 @@ fn stage_plugin_payload(
     // its default features, `cargo truce run` stages a binary or
     // .app under `target/bundles/<Plugin>.standalone[.app]`. On
     // Linux it's a bare ELF; pick that up if present.
-    let standalone = stage_standalone_payload(plugin, staging, bundles_dir)?;
+    let standalone = if wanted.standalone {
+        stage_standalone_payload(plugin, staging, bundles_dir)?
+    } else {
+        None
+    };
 
     // Factory presets for the standalone ride as a sibling
     // `<bin>.presets/` next to the staged binary - the same path the
@@ -1419,6 +1447,57 @@ mod tests {
         assert_eq!(heredoc_escape("`"), "\\`");
         assert_eq!(heredoc_escape("\\"), "\\\\");
         assert_eq!(heredoc_escape("a$(x)`y`b"), "a\\$(x)\\`y\\`b");
+    }
+}
+
+/// What a build left in `target/bundles/` that a run doesn't ask for.
+#[cfg(test)]
+mod stale_tests {
+    use super::{PkgFormat, Wanted, stage_plugin_payload};
+    use crate::config::{Config, test_plugin};
+    use std::fs;
+    use truce_build::manifest::{BundleEntry, BundleManifest};
+
+    /// A CLAP build plus a standalone a previous `cargo truce run` left.
+    #[test]
+    fn a_leftover_standalone_ships_only_when_wanted() {
+        let dir = std::env::temp_dir().join(format!("truce-linux-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let bundles = dir.join("bundles");
+        fs::create_dir_all(&bundles).unwrap();
+        fs::write(bundles.join("Gain.clap"), b"clap").unwrap();
+        fs::write(bundles.join("Gain.standalone"), b"elf").unwrap();
+        let p = test_plugin("Gain", "gain");
+        let mut manifest = BundleManifest::new(truce_build::host_triple(), "release");
+        manifest.bundles.push(BundleEntry {
+            plugin_crate: "Gain".into(),
+            plugin_name: "Gain".into(),
+            plugin_bundle_id: "gain".into(),
+            format: "clap".into(),
+            filename: "Gain.clap".into(),
+        });
+        let config: Config = toml::from_str(
+            "plugin = []\n[vendor]\nname = \"Truce\"\nid = \"com.truce\"\nau_manufacturer = \"Trce\"\n",
+        )
+        .unwrap();
+        let stage = |standalone: bool| {
+            let staging = dir.join(format!("staging-{standalone}"));
+            fs::create_dir_all(&staging).unwrap();
+            let wanted = Wanted {
+                bundles: Some(&[PkgFormat::Clap]),
+                standalone,
+            };
+            stage_plugin_payload(&dir, &config, &p, &staging, &bundles, &manifest, &wanted).unwrap()
+        };
+
+        let clap_only = stage(false);
+        assert!(
+            clap_only.standalone.is_none(),
+            "--formats clap shipped the standalone"
+        );
+        assert!(!dir.join("staging-false/standalone").exists());
+        assert!(stage(true).standalone.is_some());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
