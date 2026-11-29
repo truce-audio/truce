@@ -630,21 +630,39 @@ pub(crate) fn plist_version_keys(version: &str) -> String {
 /// Resolve a plugin crate's `Cargo.toml` path via `cargo metadata`.
 /// Finds the manifest in the single-crate layout and in workspace
 /// layouts where plugins live in arbitrary subdirectories.
-pub(crate) fn locate_plugin_manifest(project_root: &Path, crate_name: &str) -> Option<PathBuf> {
+///
+/// # Errors
+///
+/// When `cargo metadata` fails (its stderr is in the message) or lists
+/// no such member.
+pub(crate) fn locate_plugin_manifest(
+    project_root: &Path,
+    crate_name: &str,
+) -> Result<PathBuf, CargoTruceError> {
     workspace_package_field(project_root, crate_name, "manifest_path").map(PathBuf::from)
 }
 
 /// The plug-in crate's *resolved* version via `cargo metadata`, so
 /// `version.workspace = true` and a crate-local `version` both work.
-/// `None` if metadata fails or the crate isn't found.
-pub(crate) fn read_plugin_crate_version(project_root: &Path, crate_name: &str) -> Option<String> {
+/// Errors as [`locate_plugin_manifest`].
+pub(crate) fn read_plugin_crate_version(
+    project_root: &Path,
+    crate_name: &str,
+) -> Result<String, CargoTruceError> {
     workspace_package_field(project_root, crate_name, "version")
 }
 
 /// A string field of the workspace member `crate_name` in the root's
-/// (memoized) `cargo metadata`.
-fn workspace_package_field(project_root: &Path, crate_name: &str, field: &str) -> Option<String> {
-    package_field(&cargo_metadata_text(project_root)?, crate_name, field)
+/// (memoized) `cargo metadata`, or why it can't be read.
+fn workspace_package_field(
+    project_root: &Path,
+    crate_name: &str,
+    field: &str,
+) -> Result<String, CargoTruceError> {
+    let metadata = cargo_metadata_text(project_root)?;
+    package_field(&metadata, crate_name, field).ok_or_else(|| {
+        format!("`cargo metadata` lists no workspace member `{crate_name}` with a `{field}`").into()
+    })
 }
 
 /// A string field of package `crate_name` in `cargo metadata` JSON.
@@ -670,20 +688,20 @@ fn package_field(metadata: &str, crate_name: &str, field: &str) -> Option<String
 /// ([`read_plugin_crate_version`]) and once per plugin
 /// ([`locate_plugin_manifest`]), and `cargo metadata` is a multi-hundred-ms
 /// shell-out; the output is identical across those calls (one workspace),
-/// so cache it per root. A failure is cached as `None` too - it's
-/// deterministic within a run and re-shelling wouldn't change it.
-fn cargo_metadata_text(project_root: &Path) -> Option<String> {
+/// so cache it per root. A failure is cached too, with cargo's stderr -
+/// it's deterministic within a run and re-shelling wouldn't change it.
+fn cargo_metadata_text(project_root: &Path) -> Result<String, CargoTruceError> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Result<String, String>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(cached) = cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(project_root)
     {
-        return cached.clone();
+        return cached.clone().map_err(Into::into);
     }
 
     let text = (|| {
@@ -696,17 +714,23 @@ fn cargo_metadata_text(project_root: &Path) -> Option<String> {
             ])
             .arg(project_root.join("Cargo.toml"))
             .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+            .map_err(|e| format!("couldn't run `cargo metadata`: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(format!(
+                "`cargo metadata` failed for {}: {}",
+                project_root.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
     })();
 
     cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(project_root.to_path_buf(), text.clone());
-    text
+    text.map_err(Into::into)
 }
 
 /// The version a plug-in's bundle metadata (plist / AU `AudioComponents`
@@ -730,15 +754,12 @@ pub(crate) fn plugin_version(
         // `[[plugin]].version` wins; skip the metadata shell-out.
         String::new()
     } else {
-        read_plugin_crate_version(root, &p.crate_name).ok_or_else(
-            || -> crate::CargoTruceError {
-                format!(
-                    "could not determine the version of plugin crate `{}` from cargo metadata",
-                    p.crate_name
-                )
-                .into()
-            },
-        )?
+        read_plugin_crate_version(root, &p.crate_name).map_err(|e| {
+            format!(
+                "could not determine the version of plugin crate `{}`: {e}",
+                p.crate_name
+            )
+        })?
     };
     Ok(truce_build::effective_plugin_version(
         p.version.as_deref(),
@@ -784,7 +805,7 @@ pub(crate) fn cargo_workspace_root(manifest_dir: &Path) -> Option<PathBuf> {
 /// then default to the scaffold convention `{crate_name}-standalone`,
 /// which is also what the doc instructs hand-written plugins to use.
 pub(crate) fn read_standalone_bin_name(crate_name: &str) -> Option<String> {
-    let manifest = locate_plugin_manifest(&project_root(), crate_name)?;
+    let manifest = locate_plugin_manifest(&project_root(), crate_name).ok()?;
     let content = fs::read_to_string(&manifest).ok()?;
     let doc: toml::Table = content.parse().ok()?;
     let bins = doc.get("bin")?.as_array()?;
@@ -836,20 +857,30 @@ fn read_features_table(manifest: &Path) -> BTreeMap<String, Vec<String>> {
 
 /// Every feature one plugin crate's `[features].default` turns on,
 /// following one feature enabling another (`standalone-playback =
-/// ["standalone", ...]` turns on `standalone`). Empty when the manifest
-/// can't be located.
-pub(crate) fn plugin_enabled_default_features(root: &Path, crate_name: &str) -> HashSet<String> {
-    locate_plugin_manifest(root, crate_name)
-        .map(|m| enabled_defaults(&read_features_table(&m)))
-        .unwrap_or_default()
+/// ["standalone", ...]` turns on `standalone`).
+///
+/// # Errors
+///
+/// When the manifest can't be located ([`locate_plugin_manifest`]) -
+/// rather than an empty set, which would read as a plugin with no
+/// formats.
+pub(crate) fn plugin_enabled_default_features(
+    root: &Path,
+    crate_name: &str,
+) -> Result<HashSet<String>, CargoTruceError> {
+    locate_plugin_manifest(root, crate_name).map(|m| enabled_defaults(&read_features_table(&m)))
 }
 
-/// Every feature one plugin crate declares in `[features]`. Empty when
-/// the manifest can't be located.
-pub(crate) fn plugin_declared_features(root: &Path, crate_name: &str) -> HashSet<String> {
-    locate_plugin_manifest(root, crate_name)
-        .map(|m| read_features_table(&m).into_keys().collect())
-        .unwrap_or_default()
+/// Every feature one plugin crate declares in `[features]`.
+///
+/// # Errors
+///
+/// As [`plugin_enabled_default_features`].
+pub(crate) fn plugin_declared_features(
+    root: &Path,
+    crate_name: &str,
+) -> Result<HashSet<String>, CargoTruceError> {
+    locate_plugin_manifest(root, crate_name).map(|m| read_features_table(&m).into_keys().collect())
 }
 
 /// The features `default` turns on in a `[features]` table, transitively.
@@ -887,7 +918,7 @@ pub(crate) fn namespaced_nonformat_defaults(root: &Path, crate_names: &[&str]) -
     }
     let mut out = Vec::new();
     for name in crate_names {
-        let Some(manifest) = locate_plugin_manifest(root, name) else {
+        let Ok(manifest) = locate_plugin_manifest(root, name) else {
             continue;
         };
         let table = read_features_table(&manifest);

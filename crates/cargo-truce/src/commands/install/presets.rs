@@ -93,7 +93,7 @@ pub(crate) struct FactoryPresets {
 /// crate, or the `[plugin.presets]` override), whether or not it
 /// exists yet. `None` when the crate dir can't be located.
 pub(crate) fn authored_presets_dir(root: &Path, p: &PluginDef) -> Option<PathBuf> {
-    let manifest = crate::util::locate_plugin_manifest(root, &p.crate_name)?;
+    let manifest = crate::util::locate_plugin_manifest(root, &p.crate_name).ok()?;
     let crate_dir = manifest.parent()?;
     let dir = p
         .presets
