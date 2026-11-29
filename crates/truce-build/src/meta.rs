@@ -41,7 +41,17 @@ use truce_params::METER_ID_BASE;
 /// Version of the `truce-meta` directory layout. Written to `schema`
 /// and recorded in `root.toml`; a reader that finds a number it
 /// doesn't know must fail rather than guess.
-pub const SCHEMA: u32 = 1;
+///
+/// 2 added `array_len_const` (a `#[nested]` array of const length). A
+/// schema-1 reader ignores the key and walks such an array as a single
+/// group, resolving ids the plugin doesn't have, so the bump makes it
+/// refuse the tree instead.
+pub const SCHEMA: u32 = 2;
+
+/// The oldest schema this build still reads. Schema 1 is schema 2
+/// without `array_len_const`, so a plugin built against an older truce
+/// still resolves.
+pub const MIN_SCHEMA: u32 = 1;
 
 /// Directory under `target/` holding the metadata tree.
 pub const DIR: &str = "truce-meta";
@@ -119,10 +129,10 @@ pub fn read_root(meta_dir: &Path) -> Result<RootInfo, String> {
         .and_then(toml::Value::as_integer)
         .and_then(|v| u32::try_from(v).ok())
         .ok_or_else(|| format!("{}: missing `schema`", path.display()))?;
-    if schema != SCHEMA {
+    if !(MIN_SCHEMA..=SCHEMA).contains(&schema) {
         return Err(format!(
             "{}: metadata schema {schema}, but this build of truce reads \
-             schema {SCHEMA}. Rebuild the plugin with a matching truce.",
+             schemas {MIN_SCHEMA} to {SCHEMA}. Rebuild the plugin with a matching truce.",
             path.display()
         ));
     }
@@ -559,7 +569,7 @@ fn toml_f64(v: &toml::Value) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResolvedRoot, resolve_root, resolve_root_partial};
+    use super::{MIN_SCHEMA, ResolvedRoot, SCHEMA, read_root, resolve_root, resolve_root_partial};
     use std::path::Path;
 
     /// Write a throwaway metadata tree and resolve it.
@@ -779,6 +789,28 @@ mod tests {
         )
         .expect_err("the ordinal parent packs `tail` after the array");
         assert!(err.contains("`Bank.step`"), "{err}");
+    }
+
+    /// A tree from an older truce still reads; one from a newer truce,
+    /// whose layout this build may not understand, is refused.
+    #[test]
+    fn read_root_takes_older_schemas_and_refuses_newer() {
+        let dir = std::env::temp_dir().join(format!("truce-meta-schema-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = |schema: u32| {
+            std::fs::write(
+                dir.join("root.toml"),
+                format!("schema = {schema}\nroot = \"Root\"\ncrate = \"gain\"\n"),
+            )
+            .unwrap();
+            read_root(&dir)
+        };
+        for schema in MIN_SCHEMA..=SCHEMA {
+            assert_eq!(root(schema).unwrap().schema, schema);
+        }
+        let err = root(SCHEMA + 1).unwrap_err();
+        assert!(err.contains("Rebuild the plugin"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A cycle through `#[nested]` is rejected rather than recursed

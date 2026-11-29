@@ -4,7 +4,7 @@ Notable changes per release.
 
 ## 7.0.2
 
-- Params: `#[nested]` array lengths can be consts (#229); LV2 still needs a literal.
+- Params: `#[nested]` array lengths can be consts (#229); LV2 still needs a literal. The build metadata they need is schema 2, which tools built against an older truce refuse rather than misread.
 - Editors: macOS opens the editor once its view is in a window (#234), and AU v3 drives `Editor::idle`.
 - Editors: a resizable built-in grid's minimum height is its shortest layout's, not its narrowest's, so a window dragged larger no longer jumps taller than the screen (the GUI Zoo GPU standalone grew to 1353 px).
 - CLAP, VST3: reversed discrete and enum parameters keep their stepped / list flags.

@@ -20,7 +20,7 @@ Plugin crates do not need a `build.rs` - `truce::plugin_info!()` reads
   plugin compiles and `cargo truce` resolves at package time.
   `meta::resolve_root` flattens it into one id-resolved parameter list,
   reproducing the runtime's id arithmetic exactly; every format renders
-  from that. `schema = 1` makes the tree a versioned contract, so a
+  from that. Its `schema` number makes the tree a versioned contract, so a
   format living outside this repo can read it. `lv2_meta` is the LV2
   view of it - where the lossy mappings and the refusals LV2 can't
   encode live - and `lv2` turns that into Turtle.
