@@ -10,6 +10,7 @@ Notable changes per release.
 - CLAP, VST3: reversed discrete and enum parameters keep their stepped / list flags.
 - CLAP: plugins no longer need a `clap-sys` dependency, so any version of it in theirs is fine (#258).
 - Standalone (Linux): a held QWERTY key no longer retriggers its note (#255).
+- Standalone: saving a preset prints where it went.
 - Testing: `state_file`, the driver and `cargo truce screenshot --state` take the `.trucepreset` Cmd/Ctrl+S saves (#261).
 - CLI: `cargo truce package --assemble-from <DIR>` builds installers from existing bundles (e.g. signed elsewhere), packaged as found. `--no-installer` stages them on every OS; on macOS, where it was accepted and ignored, it now skips the `.pkg`.
 - CLI: `package`, `build` and `install` use each plugin's own default formats instead of the workspace's combined ones, and `package --suite` builds only the suite's members.

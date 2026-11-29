@@ -456,7 +456,9 @@ fn write_preset_at(path: &std::path::Path, blob: &[u8]) -> Option<String> {
     };
     match std::fs::write(path, write_preset_file(&meta, blob)) {
         Ok(()) => {
-            vlog!("saved preset -> {}", path.display());
+            // Always, not only with --verbose: the user library sits in a
+            // per-OS data dir that is hard to find otherwise.
+            eprintln!("Saved preset: {}", path.display());
             Some(name)
         }
         Err(e) => {
