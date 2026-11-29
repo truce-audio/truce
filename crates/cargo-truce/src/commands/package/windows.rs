@@ -256,7 +256,7 @@ pub(crate) fn cmd_package_windows(
             check_assembled(&root, p, formats, &archs, &src)?;
             super::assemble::copy_into_staging(&src, &staging)?;
             // The build that staged the tree staged its presets too.
-            detect_windows_presets(p, &staging)
+            detect_windows_presets(p, formats, &staging)
         } else {
             let _ = fs::remove_dir_all(&staging);
             fs::create_dir_all(&staging)?;
@@ -1069,11 +1069,16 @@ fn staged_presets_dir(p: &PluginDef, fmt: PkgFormat, staging: &Path) -> Option<P
     }
 }
 
-/// Whether a plugin's CLAP / VST3 preset payloads are present in its
-/// staging dir (emitted by [`stage_windows_presets`]). Lets the suite
-/// renderer pick them up without threading per-plugin flags through.
-fn detect_windows_presets(p: &PluginDef, staging: &Path) -> WindowsPresets {
-    let staged = |fmt| staged_presets_dir(p, fmt, staging).is_some_and(|d| d.is_dir());
+/// Which of the selected `formats`' preset payloads are present in a
+/// plugin's staging dir (emitted by [`stage_windows_presets`]). Lets the
+/// suite renderer pick them up without threading per-plugin flags
+/// through. A payload of an unselected format - an `--assemble-from`
+/// tree staged with more formats than this run packages - is ignored,
+/// since the installer defines no component for it.
+fn detect_windows_presets(p: &PluginDef, formats: &[PkgFormat], staging: &Path) -> WindowsPresets {
+    let staged = |fmt| {
+        formats.contains(&fmt) && staged_presets_dir(p, fmt, staging).is_some_and(|d| d.is_dir())
+    };
     WindowsPresets {
         clap: staged(PkgFormat::Clap),
         vst3: staged(PkgFormat::Vst3),
@@ -1905,7 +1910,7 @@ fn render_suite_iss(
         // Factory presets staged for this member (CLAP sibling + VST3
         // tree); an external format's presets ride inside the bundle
         // its helper staged above.
-        let presets = detect_windows_presets(plugin, &plugin_staging);
+        let presets = detect_windows_presets(plugin, formats.of(plugin), &plugin_staging);
         setup.push_str(&iss_preset_files(
             plugin,
             &plugin_staging,
