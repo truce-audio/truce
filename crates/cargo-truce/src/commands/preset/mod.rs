@@ -152,7 +152,7 @@ impl PluginCtx<'_> {
         if !dir.is_dir() {
             return Ok(Vec::new());
         }
-        let names = ParamNameMap::from_annotations(&self.annotations());
+        let names = ParamNameMap::read(&self.meta_dir());
         read_presets_dir(&dir, true, Some(&names)).map_err(Into::into)
     }
 }
@@ -318,7 +318,7 @@ fn read_native(ctx: &PluginCtx<'_>, path: &Path) -> Result<PresetParts, crate::C
         .ok_or_else(|| format!("unsupported preset extension: {}", path.display()))?;
 
     if format == PresetFormat::AuthoredToml {
-        let names = ParamNameMap::from_annotations(&ctx.annotations());
+        let names = ParamNameMap::read(&ctx.meta_dir());
         let authored = truce_build::presets::read_single_preset(path, Some(&names))?;
         return Ok((authored.meta, authored.params, authored.extra));
     }
