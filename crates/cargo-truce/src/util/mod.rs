@@ -631,67 +631,44 @@ pub(crate) fn plist_version_keys(version: &str) -> String {
 /// Finds the manifest in the single-crate layout and in workspace
 /// layouts where plugins live in arbitrary subdirectories.
 pub(crate) fn locate_plugin_manifest(project_root: &Path, crate_name: &str) -> Option<PathBuf> {
-    let out = Command::new("cargo")
-        .args([
-            "metadata",
-            "--no-deps",
-            "--format-version=1",
-            "--manifest-path",
-        ])
-        .arg(project_root.join("Cargo.toml"))
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    // Cheap substring parse - avoids depending on serde_json here. We
-    // only need `"name":"crate_name"` and the package's `"manifest_path"`.
-    //
-    // `cargo metadata` emits each package as
-    // `{"name":..., "version":..., ..., "manifest_path":..., ...}` -
-    // `manifest_path` is always *after* `name` within the same object,
-    // and only appears at the package level (not in `dependencies` /
-    // `targets`). So scanning forward from the matched `name` lands on
-    // the right package's path. The earlier symmetric window scan
-    // could see the *previous* package's `manifest_path` (which sits
-    // right before the next `name` field) and silently return it.
-    let text = String::from_utf8_lossy(&out.stdout);
-    let name_needle = format!("\"name\":\"{crate_name}\"");
-    let idx = text.find(&name_needle)?;
-    let after = &text[idx + name_needle.len()..];
-    let mp_marker = "\"manifest_path\":\"";
-    let mp_idx = after.find(mp_marker)?;
-    let rest = &after[mp_idx + mp_marker.len()..];
-    let end = rest.find('"')?;
-    Some(PathBuf::from(&rest[..end]))
+    workspace_package_field(project_root, crate_name, "manifest_path").map(PathBuf::from)
 }
 
 /// The plug-in crate's *resolved* version via `cargo metadata`, so
 /// `version.workspace = true` and a crate-local `version` both work.
 /// `None` if metadata fails or the crate isn't found.
+pub(crate) fn read_plugin_crate_version(project_root: &Path, crate_name: &str) -> Option<String> {
+    workspace_package_field(project_root, crate_name, "version")
+}
+
+/// A string field of the workspace member `crate_name` in the root's
+/// (memoized) `cargo metadata`.
+fn workspace_package_field(project_root: &Path, crate_name: &str, field: &str) -> Option<String> {
+    package_field(&cargo_metadata_text(project_root)?, crate_name, field)
+}
+
+/// A string field of package `crate_name` in `cargo metadata` JSON.
 ///
 /// Looks the package up by key in the parsed JSON (`packages[].name`),
-/// not by substring, so it doesn't depend on cargo's key order. `--no-deps`
-/// means `packages` holds only workspace members, so find-by-name is
-/// unambiguous.
-pub(crate) fn read_plugin_crate_version(project_root: &Path, crate_name: &str) -> Option<String> {
-    let text = cargo_metadata_text(project_root)?;
-    // Parse by key, not by substring: `cargo metadata`'s JSON key order
-    // isn't contractual, so a `"name":"…","version":"…"` match would be
-    // fragile across cargo versions.
-    let meta: serde_json::Value = serde_json::from_str(&text).ok()?;
+/// not by substring: cargo's key order isn't contractual, and a member
+/// that depends on the plugin names it too, in its `dependencies`.
+/// `--no-deps` means `packages` holds only workspace members, so
+/// find-by-name is unambiguous.
+fn package_field(metadata: &str, crate_name: &str, field: &str) -> Option<String> {
+    let meta: serde_json::Value = serde_json::from_str(metadata).ok()?;
     meta.get("packages")?
         .as_array()?
         .iter()
         .find(|pkg| pkg.get("name").and_then(serde_json::Value::as_str) == Some(crate_name))?
-        .get("version")?
+        .get(field)?
         .as_str()
         .map(str::to_string)
 }
 
 /// `cargo metadata --no-deps` stdout for a workspace root, memoized for
-/// the process. Packaging a plug-in calls [`read_plugin_crate_version`]
-/// once per output format, and `cargo metadata` is a multi-hundred-ms
+/// the process. Packaging a plug-in reads it once per output format
+/// ([`read_plugin_crate_version`]) and once per plugin
+/// ([`locate_plugin_manifest`]), and `cargo metadata` is a multi-hundred-ms
 /// shell-out; the output is identical across those calls (one workspace),
 /// so cache it per root. A failure is cached as `None` too - it's
 /// deterministic within a run and re-shelling wouldn't change it.
@@ -1373,6 +1350,27 @@ pub(crate) fn check_cmd(cmd: &str, args: &[&OsStr], label: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A member that depends on the plugin names it in its
+    /// `dependencies`; when that member sorts first, the lookup must still
+    /// return the plugin's own package, not the dependent's.
+    #[test]
+    fn package_field_finds_the_member_not_a_dependent() {
+        let metadata = r#"{"packages":[
+            {"name":"suite","version":"0.1.0","dependencies":[{"name":"gain","req":"*"}],
+             "manifest_path":"/ws/suite/Cargo.toml"},
+            {"manifest_path":"/ws/gain/Cargo.toml","name":"gain","version":"1.2.3","dependencies":[]}
+        ]}"#;
+        assert_eq!(
+            package_field(metadata, "gain", "manifest_path").as_deref(),
+            Some("/ws/gain/Cargo.toml")
+        );
+        assert_eq!(
+            package_field(metadata, "gain", "version").as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(package_field(metadata, "missing", "version"), None);
+    }
 
     /// `default` turns on what it lists and, through them, what those list:
     /// `standalone-playback` brings `standalone`. Dependency entries aren't
