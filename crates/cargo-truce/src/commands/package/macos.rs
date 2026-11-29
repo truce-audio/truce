@@ -93,8 +93,8 @@ pub(crate) fn cmd_package_macos(
     let dt = &deployment_target();
 
     let parsed = parse_package_args(args)?;
-    if assemble_from.is_some() && parsed.target_cpu_arg.is_some() {
-        return Err("--assemble-from doesn't build, so --target-cpu has no effect".into());
+    if assemble_from.is_some() {
+        parsed.check_assemble_flags()?;
     }
 
     let target_cpu = parsed
@@ -238,6 +238,20 @@ pub(crate) fn cmd_package_macos(
     let need_components_only = !selection.want_per_plugin() && !suites.is_empty();
     let workers = packaging_workers();
 
+    if parsed.no_installer {
+        parallel_for(
+            &plugins,
+            workers,
+            |p| p.name.clone(),
+            |p| stage_plugin_only(&root, p, &opts),
+        )?;
+        eprintln!(
+            "\nSkipped the installers (--no-installer). Staged trees in {}",
+            opts.staging_root.display()
+        );
+        return Ok(());
+    }
+
     // Per-plugin pipelines run concurrently; output from different plugins
     // interleaves. The pool joins before suite wrapping, which needs every
     // member's component .pkgs staged first.
@@ -345,6 +359,16 @@ fn stage_plugin_formats(
         }
     }
     stage_vst3_presets(root, p, o, staging)
+}
+
+/// `--no-installer`: stage `p`'s tree - signed bundles and VST3 presets,
+/// the layout `--assemble-from` reads - and stop before any pkgbuild.
+fn stage_plugin_only(root: &Path, p: &PluginDef, o: &PackageOpts) -> Res {
+    eprintln!("\nStaging: {}", p.name);
+    let staging = o.staging_root.join(&p.bundle_id);
+    stage_plugin_formats(root, p, o, &staging, o.plugin_formats.of(p))?;
+    eprintln!("  Staged at {}", staging.display());
+    Ok(())
 }
 
 /// Run only the staging + per-format pkgbuild steps of the
@@ -691,6 +715,8 @@ fn sanitize_id(s: &str) -> String {
 }
 
 /// Parsed CLI flags for `cargo truce package` on macOS.
+// Sparse independent CLI flags; bitflags would just add ceremony.
+#[allow(clippy::struct_excessive_bools)]
 struct PackageArgs {
     plugin_filter: Option<String>,
     format_str: Option<String>,
@@ -700,6 +726,22 @@ struct PackageArgs {
     no_pace_sign: bool,
     cli_scope: Option<PkgScope>,
     target_cpu_arg: Option<String>,
+    /// Stage each plugin's tree (signed bundles, VST3 presets) and stop:
+    /// the layout `--assemble-from` reads.
+    no_installer: bool,
+}
+
+impl PackageArgs {
+    /// Reject the flags `--assemble-from` makes meaningless.
+    fn check_assemble_flags(&self) -> Res {
+        if self.no_installer {
+            return Err("--assemble-from makes the installer; drop --no-installer".into());
+        }
+        if self.target_cpu_arg.is_some() {
+            return Err("--assemble-from doesn't build, so --target-cpu has no effect".into());
+        }
+        Ok(())
+    }
 }
 
 fn parse_package_args(args: &[String]) -> Result<PackageArgs, crate::CargoTruceError> {
@@ -711,6 +753,7 @@ fn parse_package_args(args: &[String]) -> Result<PackageArgs, crate::CargoTruceE
     let mut no_pace_sign = false;
     let mut cli_scope: Option<PkgScope> = None;
     let mut target_cpu_arg: Option<String> = None;
+    let mut no_installer = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -730,10 +773,9 @@ fn parse_package_args(args: &[String]) -> Result<PackageArgs, crate::CargoTruceE
             "--user" => set_cli_scope(&mut cli_scope, PkgScope::User)?,
             "--system" => set_cli_scope(&mut cli_scope, PkgScope::System)?,
             "--ask" => set_cli_scope(&mut cli_scope, PkgScope::Ask)?,
-            // `--universal` is the default on macOS; `--no-installer` is a
-            // Windows-only flag. Accept both as no-ops so cross-platform CI
-            // scripts that also hit Windows keep working.
-            "--universal" | "--no-installer" => {}
+            // `--universal` is the default on macOS; accepted as a no-op.
+            "--universal" => {}
+            "--no-installer" => no_installer = true,
             "--host-only" => host_only = true,
             "--arch" => {
                 let value = crate::util::arg_value(args, &mut i, "--arch")?;
@@ -763,6 +805,7 @@ fn parse_package_args(args: &[String]) -> Result<PackageArgs, crate::CargoTruceE
         no_pace_sign,
         cli_scope,
         target_cpu_arg,
+        no_installer,
     })
 }
 

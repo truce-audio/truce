@@ -657,9 +657,8 @@ Build invocation:
                        if a selected plugin, format or shipped preset set
                        is missing. `<DIR>` is never modified; the installer
                        is still signed unless --no-sign.
-  --no-installer       Windows / Linux: stage each plugin's tree and stop
-                       (no .exe / tarball) - the input `--assemble-from`
-                       reads.
+  --no-installer       Stage each plugin's tree and stop (no .pkg / .exe /
+                       tarball) - the input `--assemble-from` reads.
   --no-build           Linux: skip the implicit `cargo truce build` and use
                        the existing `target/bundles/` manifest as-is.
                        Errors if no manifest is present.
