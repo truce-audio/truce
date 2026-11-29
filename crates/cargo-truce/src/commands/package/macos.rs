@@ -178,18 +178,6 @@ pub(crate) fn cmd_package_macos(
     if formats.is_empty() {
         return Err("no formats to package".into());
     }
-    // AAX / AU v3 / standalone are system-only on macOS; a `--user`
-    // package that includes one still needs the localSystem domain to
-    // install it, so widen the installer scope to System. The `.pkg`
-    // filename keeps the requested scope's suffix (see `run_productbuild`)
-    // so CI scripts still find it.
-    let effective_scope =
-        if scope == PkgScope::User && formats.iter().any(PkgFormat::is_system_only_on_macos) {
-            PkgScope::System
-        } else {
-            scope
-        };
-
     if let Some(from) = assemble_from {
         eprintln!(
             "Assembling from already-built bundles in {}: no build, and the bundles are \
@@ -220,7 +208,6 @@ pub(crate) fn cmd_package_macos(
         config: &config,
         plugin_formats: &plugin_formats,
         scope,
-        effective_scope,
         version: &version,
         no_notarize: parsed.no_notarize,
         no_pace_sign: parsed.no_pace_sign,
@@ -475,7 +462,7 @@ fn package_one_suite(
         &extras_by_plugin,
         suite_version,
         Some(&o.config.macos.packaging),
-        o.effective_scope,
+        o.effective_scope(&suite.plugins),
     );
     let dist_xml_path = suite_staging.join("distribution.xml");
     fs::write(&dist_xml_path, &dist_xml)?;
@@ -1084,13 +1071,9 @@ struct PackageOpts<'a> {
     /// Each plugin's formats.
     plugin_formats: &'a PluginFormats,
     /// The developer-requested scope. Drives the `.pkg` filename suffix
-    /// so a build's output name stays stable regardless of widening.
+    /// so a build's output name stays stable regardless of widening
+    /// ([`Self::effective_scope`]).
     scope: PkgScope,
-    /// The requested scope, widened to System when the package contains
-    /// a system-only format (AAX / AU v3 / standalone) that a `--user`
-    /// installer's domains couldn't reach. Drives the distribution.xml
-    /// domains + per-component auth.
-    effective_scope: PkgScope,
     version: &'a str,
     no_notarize: bool,
     no_pace_sign: bool,
@@ -1100,6 +1083,30 @@ struct PackageOpts<'a> {
     assemble_from: Option<&'a Path>,
     /// Where each plugin's staging tree lives, `<root>/<bundle_id>/`.
     staging_root: PathBuf,
+}
+
+impl PackageOpts<'_> {
+    /// The scope an installer of `plugins` is built for: the requested
+    /// one, widened to System when a `--user` installer would carry a
+    /// format that is system-only on macOS (AAX / AU v3 / standalone),
+    /// which its domains couldn't reach. Per installer, from its own
+    /// plugins' formats, so one plugin's AAX doesn't widen another's.
+    /// Drives the distribution.xml domains and per-component auth; the
+    /// `.pkg` filename keeps the requested scope's suffix (see
+    /// `run_productbuild`) so CI scripts still find it.
+    fn effective_scope(&self, plugins: &[&PluginDef]) -> PkgScope {
+        let system_only = plugins.iter().any(|p| {
+            self.plugin_formats
+                .of(p)
+                .iter()
+                .any(PkgFormat::is_system_only_on_macos)
+        });
+        if self.scope == PkgScope::User && system_only {
+            PkgScope::System
+        } else {
+            self.scope
+        }
+    }
 }
 
 /// Stage signed bundles, run pkgbuild per format, then productbuild
@@ -1244,7 +1251,7 @@ fn package_one_plugin(root: &Path, p: &PluginDef, dist_dir: &Path, o: &PackageOp
         &extras,
         o.version,
         Some(&o.config.macos.packaging),
-        o.effective_scope,
+        o.effective_scope(&[p]),
         crate::read_standalone_bin_name(&p.crate_name).is_some(),
     );
     let dist_xml_path = staging.join("distribution.xml");
@@ -1310,10 +1317,10 @@ fn package_one_plugin(root: &Path, p: &PluginDef, dist_dir: &Path, o: &PackageOp
 }
 
 /// Step 6 of the per-plugin packaging pipeline: productbuild → signed
-/// `.pkg`. The dist suffix uses the developer-requested `scope`, not the
-/// widened `effective_scope` - a `--user` build that widened to System
-/// because it bundles AAX still gets the `-user` filename so the
-/// developer's CI scripts find it.
+/// `.pkg`. The dist suffix uses the developer-requested `scope`, not
+/// the widened [`PackageOpts::effective_scope`] - a `--user` build that
+/// widened to System because it bundles AAX still gets the `-user`
+/// filename so the developer's CI scripts find it.
 fn run_productbuild(
     p: &PluginDef,
     dist_dir: &Path,
