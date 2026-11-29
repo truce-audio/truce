@@ -914,9 +914,11 @@ where
         // fire per repeat tick. A held SPACE would machine-gun the
         // transport, a held note key would retrigger NoteOn without an
         // intervening NoteOff, and Z/X would race to the octave clamp.
-        // (X11 always reports `repeat: false`, so this only fires on
-        // macOS / Windows, where a held key repeats KeyDown without a
-        // KeyUp - the worst case.)
+        // Every platform reports a held key as repeated KeyDowns with
+        // `repeat` set and no KeyUp between them: macOS and Windows
+        // natively, X11 since baseview-truce 0.2.1, which folds X's
+        // release-and-press repeat pairs into one repeated KeyDown
+        // (#255).
         if kb.state == KeyState::Down && kb.repeat {
             return EventStatus::Captured;
         }
