@@ -154,9 +154,7 @@ pub(crate) fn load_factory_presets(
         return Ok(None);
     }
 
-    let meta_dir = crate::plugin_meta_dir(root, p);
-    let annotations = truce_build::presets::read_param_annotations(&meta_dir);
-    let names = truce_build::presets::ParamNameMap::from_annotations(&annotations);
+    let names = truce_build::presets::ParamNameMap::read(&crate::plugin_meta_dir(root, p));
     let authored = truce_build::presets::read_presets_dir(&dir, true, Some(&names))?;
     if authored.is_empty() {
         return Ok(None);

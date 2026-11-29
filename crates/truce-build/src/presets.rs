@@ -31,6 +31,7 @@
 use base64::Engine as _;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use truce_utils::preset::PresetMeta;
@@ -218,6 +219,16 @@ fn read_preset_file(
                 Some(map) if !map.is_empty() => map
                     .resolve(key)
                     .map_err(|e| format!("{}: {e}", path.display()))?,
+                Some(ParamNameMap {
+                    unavailable: Some(reason),
+                    ..
+                }) => {
+                    return Err(format!(
+                        "{}: param \"{key}\" is a name, but the param names couldn't be \
+                         read: {reason} Use the numeric id instead.",
+                        path.display()
+                    ));
+                }
                 _ => {
                     return Err(format!(
                         "{}: param \"{key}\" is a name, but no param manifest is \
@@ -337,7 +348,7 @@ pub struct ParamAnnotation {
 /// Read the param-name / unit table out of the metadata tree at
 /// `<target>/truce-meta/<crate>/`.
 ///
-/// Resolved through [`crate::meta::resolve_root`] rather than unioning
+/// Resolved through [`crate::meta::resolve_root_partial`] rather than unioning
 /// the per-struct sidecars: those carry struct-local ids that collide
 /// across `#[nested]` groups, so a union mis-resolves a nested
 /// plugin's keys. Resolving on demand also means there is no generated
@@ -346,27 +357,43 @@ pub struct ParamAnnotation {
 /// to stay deleted through the next incremental build.
 ///
 /// Empty when the plugin hasn't been built yet, or its tree is
-/// unreadable: annotations are a nicety, not a requirement.
+/// unreadable: annotations are a nicety, not a requirement. Params inside
+/// a const-length `#[nested]` array are left out (see
+/// [`crate::meta::resolve_root_partial`]).
 #[must_use]
 pub fn read_param_annotations(meta_dir: &Path) -> std::collections::BTreeMap<u32, ParamAnnotation> {
-    let mut out = std::collections::BTreeMap::new();
-    let Ok(root) = crate::meta::read_root(meta_dir) else {
-        return out;
-    };
-    let Ok(resolved) = crate::meta::resolve_root(meta_dir, &root.root) else {
-        return out;
-    };
-    for p in resolved.params {
-        out.insert(
-            p.id,
-            ParamAnnotation {
+    resolve_annotations(meta_dir)
+        .map(|(annotations, _)| annotations)
+        .unwrap_or_default()
+}
+
+/// The annotations [`read_param_annotations`] returns, plus the
+/// const-length arrays the walk skipped - or why the tree couldn't be
+/// read at all.
+fn resolve_annotations(
+    meta_dir: &Path,
+) -> Result<
+    (
+        std::collections::BTreeMap<u32, ParamAnnotation>,
+        Vec<String>,
+    ),
+    String,
+> {
+    let root = crate::meta::read_root(meta_dir)?;
+    let (resolved, skipped) = crate::meta::resolve_root_partial(meta_dir, &root.root)?;
+    let annotations = resolved
+        .params
+        .into_iter()
+        .map(|p| {
+            let annotation = ParamAnnotation {
                 field: p.field,
                 name: p.name,
                 unit: p.unit,
-            },
-        );
-    }
-    out
+            };
+            (p.id, annotation)
+        })
+        .collect();
+    Ok((annotations, skipped))
 }
 
 /// Resolves `.preset` param keys written as Rust field identifiers
@@ -376,6 +403,11 @@ pub fn read_param_annotations(meta_dir: &Path) -> std::collections::BTreeMap<u32
 #[derive(Debug, Default)]
 pub struct ParamNameMap {
     entries: std::collections::BTreeMap<String, NameBinding>,
+    /// Why there are no names at all, when the metadata tree couldn't be
+    /// read ([`Self::read`]).
+    unavailable: Option<String>,
+    /// Const-length `#[nested]` arrays whose params have no names here.
+    skipped: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -411,7 +443,27 @@ impl ParamNameMap {
                 },
             }
         }
-        Self { entries }
+        Self {
+            entries,
+            ..Self::default()
+        }
+    }
+
+    /// The name table for the plugin whose metadata tree is at `meta_dir`,
+    /// remembering why it's empty when the tree can't be read, so a named
+    /// key can say so instead of guessing the plugin wasn't built.
+    #[must_use]
+    pub fn read(meta_dir: &Path) -> Self {
+        match resolve_annotations(meta_dir) {
+            Ok((annotations, skipped)) => Self {
+                skipped,
+                ..Self::from_annotations(&annotations)
+            },
+            Err(reason) => Self {
+                unavailable: Some(reason),
+                ..Self::default()
+            },
+        }
     }
 
     #[must_use]
@@ -445,11 +497,19 @@ impl ParamNameMap {
                     .map(String::as_str)
                     .collect();
                 close.truncate(3);
-                if close.is_empty() {
-                    Err(format!("unknown param \"{key}\""))
+                let mut err = if close.is_empty() {
+                    format!("unknown param \"{key}\"")
                 } else {
-                    Err(format!("unknown param \"{key}\" (did you mean {close:?}?)"))
+                    format!("unknown param \"{key}\" (did you mean {close:?}?)")
+                };
+                if !self.skipped.is_empty() {
+                    let _ = write!(
+                        err,
+                        "; params inside {} have no names here, so use their numeric ids",
+                        self.skipped.join(", ")
+                    );
                 }
+                Err(err)
             }
         }
     }
@@ -472,7 +532,6 @@ pub fn render_preset_toml(
     annotations: &std::collections::BTreeMap<u32, ParamAnnotation>,
 ) -> String {
     use base64::Engine as _;
-    use std::fmt::Write as _;
 
     let mut out = String::new();
     let mut field = |key: &str, value: &str| {
@@ -533,6 +592,65 @@ pub fn render_preset_toml(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A metadata tree for a hash-scheme plugin with a `slew` param beside
+    /// a `#[nested]` array of const length, as the derive writes it.
+    fn const_array_tree(name: &str) -> PathBuf {
+        let dir = temp_lib(name);
+        std::fs::write(
+            dir.join("root.toml"),
+            "schema = 1\nroot = \"Root\"\ncrate = \"gate\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Root.params.toml"),
+            "scheme = \"hash\"\n\
+             [[param]]\nid = 3\nname = \"Slew\"\nfield = \"slew\"\nkind = \"Float\"\n\
+             range = \"linear(0, 50)\"\ndefault = 2\n\
+             [[nested]]\ntype = \"Step\"\nfield = \"step\"\narray_len_const = \"NUM_STEPS\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Step.params.toml"),
+            "scheme = \"hash\"\n\
+             [[param]]\nid = 7\nname = \"Level\"\nfield = \"level\"\nkind = \"Float\"\n\
+             range = \"linear(0, 1)\"\ndefault = 1\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    /// A const-length array costs only its own params their names: the
+    /// rest still resolve, and an element's says why it doesn't.
+    #[test]
+    fn names_resolve_beside_a_const_length_array() {
+        let names = ParamNameMap::read(&const_array_tree("names-const-array"));
+        assert_eq!(names.resolve("slew"), Ok(3));
+        let err = names.resolve("level").unwrap_err();
+        assert!(
+            err.contains("`Root.step`") && err.contains("numeric ids"),
+            "{err}"
+        );
+    }
+
+    /// With no readable tree, a named key reports why instead of
+    /// assuming the plugin was never built.
+    #[test]
+    fn a_named_key_without_a_readable_tree_says_why() {
+        let dir = temp_lib("names-no-tree");
+        let names = ParamNameMap::read(&dir.join("truce-meta"));
+        let preset = dir.join("p.preset");
+        std::fs::write(
+            &preset,
+            "uuid = \"5b3c9a1e-7f02-4d6b-9c41-08a4e2d11a30\"\nname = \"P\"\n[params]\nslew = 1.0\n",
+        )
+        .unwrap();
+        let err = read_single_preset(&preset, Some(&names)).err().unwrap();
+        assert!(
+            err.contains("couldn't be read") && err.contains("no plugin metadata"),
+            "{err}"
+        );
+    }
 
     fn temp_lib(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("truce-build-presets-{name}"));

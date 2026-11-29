@@ -199,7 +199,49 @@ pub struct ResolvedRoot {
 /// When a struct the tree references is missing - the plugin was built
 /// against an older derive, or the tree was partially deleted.
 pub fn resolve_root(meta_dir: &Path, root_struct: &str) -> Result<ResolvedRoot, String> {
-    let mut out = ResolvedRoot::default();
+    walk_root(meta_dir, root_struct, None).map(|walked| walked.root)
+}
+
+/// [`resolve_root`] that skips, rather than refuses, a `#[nested]` array
+/// of const length under the default hash id scheme, returning a
+/// description of each one it skipped.
+///
+/// The walk can't evaluate the const, so the array's params are left
+/// out; every other param resolves as usual, since each group's ids are
+/// placed from its own field name. For consumers a partial table serves -
+/// preset param names, where an array element's field name repeats per
+/// element and so can't name it anyway - never for one that must describe
+/// every parameter, like a format's port list.
+///
+/// # Errors
+///
+/// As [`resolve_root`], and for a const-length array under the ordinal
+/// id scheme, where everything after it packs by its length.
+pub fn resolve_root_partial(
+    meta_dir: &Path,
+    root_struct: &str,
+) -> Result<(ResolvedRoot, Vec<String>), String> {
+    walk_root(meta_dir, root_struct, Some(Vec::new()))
+        .map(|walked| (walked.root, walked.skipped.unwrap_or_default()))
+}
+
+/// What a walk collects: the resolved params, and - for a lenient walk -
+/// the const-length arrays it skipped. `skipped: None` makes the walk
+/// strict: it fails on such an array instead.
+struct Walked {
+    root: ResolvedRoot,
+    skipped: Option<Vec<String>>,
+}
+
+fn walk_root(
+    meta_dir: &Path,
+    root_struct: &str,
+    skipped: Option<Vec<String>>,
+) -> Result<Walked, String> {
+    let mut out = Walked {
+        root: ResolvedRoot::default(),
+        skipped,
+    };
     walk(
         meta_dir,
         root_struct,
@@ -221,7 +263,7 @@ fn walk(
     meta_dir: &Path,
     struct_name: &str,
     id_base: u32,
-    out: &mut ResolvedRoot,
+    out: &mut Walked,
     ancestors: &mut HashSet<String>,
     qualify: bool,
 ) -> Result<Vec<bool>, String> {
@@ -264,7 +306,7 @@ fn walk(
             let mut p =
                 parse_param(entry, meta_dir).map_err(|e| format!("{}: {e}", path.display()))?;
             p.id = (p.id + id_base) & mask;
-            out.params.push(p);
+            out.root.params.push(p);
             under_array.push(false);
             own_count += 1;
         }
@@ -274,7 +316,7 @@ fn walk(
             if let Some(id) = entry.get("id").and_then(toml::Value::as_integer)
                 && let Ok(id) = u32::try_from(id)
             {
-                out.meter_ids.push(id);
+                out.root.meter_ids.push(id);
             }
         }
     }
@@ -304,12 +346,22 @@ fn walk(
             // the derive can't evaluate it, and neither can this walk, which
             // runs without the plugin.
             if let Some(len) = entry.get("array_len_const").and_then(toml::Value::as_str) {
-                return Err(format!(
-                    "`{struct_name}.{}` is a #[nested] array of const length `{len}`, which \
-                     build metadata can't evaluate without running the plugin. The plugin \
-                     works on every format that reads its parameters at runtime; to package \
-                     it for one that needs them at build time, write the length as a literal.",
+                let what = format!(
+                    "`{struct_name}.{}` is a #[nested] array of const length `{len}`",
                     slot_field.unwrap_or(child),
+                );
+                // A lenient walk leaves the array out. Only under the hash
+                // scheme: there no other group's ids depend on its length,
+                // while under ordinal every later group packs after it.
+                if hash_scheme && let Some(skipped) = &mut out.skipped {
+                    skipped.push(what);
+                    continue;
+                }
+                return Err(format!(
+                    "{what}, which build metadata can't evaluate without running the \
+                     plugin. The plugin works on every format that reads its parameters \
+                     at runtime; to package it for one that needs them at build time, \
+                     write the length as a literal."
                 ));
             }
             let array = entry
@@ -324,7 +376,7 @@ fn walk(
                 .unwrap_or_default();
             let mut elem_base = base;
             for i in 0..array.unwrap_or(1) {
-                let before = out.params.len();
+                let before = out.root.params.len();
                 // Hash: each element's subtree is walked at base 0, then
                 // every id is mixed with the element's salt and only then
                 // offset by this struct's `id_base` - the runtime's order
@@ -356,7 +408,7 @@ fn walk(
                     qualify || array.is_some(),
                 )?;
                 if let Some(salt) = salt {
-                    for p in &mut out.params[before..] {
+                    for p in &mut out.root.params[before..] {
                         p.id = (truce_params::mix_nested_id(p.id, salt) + id_base) & mask;
                     }
                 }
@@ -369,19 +421,19 @@ fn walk(
                 // must agree, and symbols are persisted in host sessions, so
                 // they can't change later.
                 if array.is_some() {
-                    for p in &mut out.params[before..] {
+                    for p in &mut out.root.params[before..] {
                         p.name = format!("{label} {} {}", i + 1, p.name);
                     }
                     under_array.extend(std::iter::repeat_n(true, sub_under_array.len()));
                 } else {
-                    for (p, &arr) in out.params[before..].iter_mut().zip(&sub_under_array) {
+                    for (p, &arr) in out.root.params[before..].iter_mut().zip(&sub_under_array) {
                         if qualify || arr {
                             p.name = format!("{label} {}", p.name);
                         }
                     }
                     under_array.extend(sub_under_array);
                 }
-                let added = u32::try_from(out.params.len() - before).unwrap_or(0);
+                let added = u32::try_from(out.root.params.len() - before).unwrap_or(0);
                 elem_base = elem_base.wrapping_add(added);
                 // Runtime `offset_ids` packs each auto group at `own_count +
                 // Σ count(previous nested)` - it sums the previous groups'
@@ -496,18 +548,24 @@ fn toml_f64(v: &toml::Value) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResolvedRoot, resolve_root};
+    use super::{ResolvedRoot, resolve_root, resolve_root_partial};
+    use std::path::Path;
 
     /// Write a throwaway metadata tree and resolve it.
-    fn try_resolve(name: &str, files: &[(&str, &str)]) -> Result<ResolvedRoot, String> {
+    /// Write a throwaway metadata tree, run `f` on it, and remove it.
+    fn with_tree<T>(name: &str, files: &[(&str, &str)], f: impl FnOnce(&Path) -> T) -> T {
         let dir = std::env::temp_dir().join(format!("truce-meta-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (ty, body) in files {
             std::fs::write(dir.join(format!("{ty}.params.toml")), body).unwrap();
         }
-        let out = resolve_root(&dir, "Root");
+        let out = f(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         out
+    }
+
+    fn try_resolve(name: &str, files: &[(&str, &str)]) -> Result<ResolvedRoot, String> {
+        with_tree(name, files, |dir| resolve_root(dir, "Root"))
     }
 
     fn resolve(name: &str, files: &[(&str, &str)]) -> ResolvedRoot {
@@ -650,6 +708,42 @@ mod tests {
             err.contains("`Root.step`") && err.contains("`MAX_STEPS`"),
             "{err}"
         );
+    }
+
+    /// A root with a top-level param beside a const-length array.
+    fn slew_beside_const_steps(scheme: &str) -> String {
+        format!(
+            "scheme = \"{scheme}\"\n\
+             [[param]]\nid = 3\nname = \"Slew\"\nfield = \"slew\"\nkind = \"Float\"\n\
+             range = \"linear(0, 50)\"\ndefault = 2\n\
+             [[nested]]\ntype = \"Step\"\nfield = \"step\"\narray_len_const = \"MAX_STEPS\"\n"
+        )
+    }
+
+    /// The lenient walk leaves a const-length array out and resolves the
+    /// rest, naming what it skipped - under the hash scheme only. Under
+    /// ordinal, later groups pack after the array, so it still refuses.
+    #[test]
+    fn partial_walk_skips_a_const_array_under_the_hash_scheme_only() {
+        let hash = slew_beside_const_steps("hash");
+        let (root, skipped) =
+            with_tree("partial-hash", &[("Root", &hash), ("Step", STEP)], |dir| {
+                resolve_root_partial(dir, "Root")
+            })
+            .unwrap();
+        let fields: Vec<&str> = root.params.iter().map(|p| p.field.as_str()).collect();
+        assert_eq!(fields, ["slew"]);
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].contains("`Root.step`") && skipped[0].contains("`MAX_STEPS`"));
+
+        let ordinal = slew_beside_const_steps("ordinal");
+        let err = with_tree(
+            "partial-ord",
+            &[("Root", &ordinal), ("Step", STEP)],
+            |dir| resolve_root_partial(dir, "Root"),
+        )
+        .expect_err("ordinal ids after the array depend on its length");
+        assert!(err.contains("`MAX_STEPS`"), "{err}");
     }
 
     /// A cycle through `#[nested]` is rejected rather than recursed
