@@ -601,7 +601,10 @@ mod tests {
         let dir = temp_lib(name);
         std::fs::write(
             dir.join("root.toml"),
-            "schema = 1\nroot = \"Root\"\ncrate = \"gate\"\n",
+            format!(
+                "schema = {}\nroot = \"Root\"\ncrate = \"gate\"\n",
+                crate::meta::SCHEMA
+            ),
         )
         .unwrap();
         std::fs::write(
