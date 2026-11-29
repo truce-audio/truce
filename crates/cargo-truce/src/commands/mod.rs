@@ -18,14 +18,6 @@ pub(crate) mod validate;
 
 use crate::{Config, PluginDef};
 
-/// Filter `config.plugin` by an optional `-p <crate>` value. Returns
-/// the full plugin list when `filter` is `None`. On miss, the error
-/// lists available crate names so the user can fix a typo without
-/// re-reading their truce.toml.
-///
-/// Three subcommands (`install`, `build`, `validate`) share this
-/// pattern verbatim; centralizing the lookup keeps the not-found
-/// message phrased identically across them.
 /// The plugins named by `filters` (crate names, each as `-p` takes it), in
 /// `truce.toml` order; every plugin when `filters` is empty.
 pub(crate) fn pick_plugins_many<'a>(
@@ -45,6 +37,14 @@ pub(crate) fn pick_plugins_many<'a>(
         .collect())
 }
 
+/// Filter `config.plugin` by an optional `-p <crate>` value. Returns
+/// the full plugin list when `filter` is `None`. On miss, the error
+/// lists available crate names so the user can fix a typo without
+/// re-reading their truce.toml.
+///
+/// Three subcommands (`install`, `build`, `validate`) share this
+/// pattern verbatim; centralizing the lookup keeps the not-found
+/// message phrased identically across them.
 pub(crate) fn pick_plugins<'a>(
     config: &'a Config,
     filter: Option<&str>,
