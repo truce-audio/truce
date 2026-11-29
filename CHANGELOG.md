@@ -10,7 +10,7 @@ Notable changes per release.
 - CLAP: reversed discrete and enum parameters report as stepped.
 - CLAP: plugins no longer need a `clap-sys` dependency, so any version of it in theirs is fine (#258).
 - Standalone (Linux): a held QWERTY key no longer retriggers its note (#255).
-- CLI: `cargo truce package --assemble-from <DIR>` builds installers from existing bundles (e.g. signed elsewhere), packaged as found; Linux gains `--no-installer` to stage them.
+- CLI: `cargo truce package --assemble-from <DIR>` builds installers from existing bundles (e.g. signed elsewhere), packaged as found; macOS and Linux gain `--no-installer` to stage them.
 - CLI: `package`, `build` and `install` use each plugin's own default formats instead of the workspace's combined ones, and `package --suite` builds only the suite's members.
 - CLI: Windows packages PACE-sign AAX again.
 
