@@ -115,15 +115,8 @@ pub(crate) fn cmd_build(args: &[String]) -> Res {
     .filter_map(|(on, f)| on.then_some(f))
     .chain(externals.iter().map(|e| PkgFormat::External(e)))
     .collect();
-    let formats = PluginFormats::resolve(
-        &root,
-        &plugins,
-        flagged.then_some(&requested[..]),
-        |mut all| {
-            all.retain(|f| *f != PkgFormat::Standalone);
-            Ok(all)
-        },
-    )?;
+    let formats =
+        PluginFormats::resolve_bundles(&root, &plugins, flagged.then_some(&requested[..]))?;
     let run = formats.all();
     clap = run.contains(&PkgFormat::Clap);
     vst3 = run.contains(&PkgFormat::Vst3);
