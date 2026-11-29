@@ -27,17 +27,51 @@ impl PluginFormats {
     /// `[packaging] formats`; `keep` is the packager's filter for what its
     /// OS can ship, applied once to the run's list (it may note what it
     /// drops), and each plugin's list is narrowed to what it keeps.
+    ///
+    /// Fails naming a plugin left with no format: its installer would be
+    /// empty.
     pub(crate) fn resolve(
         root: &Path,
         plugins: &[&PluginDef],
         requested: Option<&[PkgFormat]>,
         keep: impl FnOnce(Vec<PkgFormat>) -> Result<Vec<PkgFormat>, CargoTruceError>,
     ) -> Result<Self, CargoTruceError> {
+        Self::resolve_with(root, plugins, requested, keep, Empty::Fail)
+    }
+
+    /// The bundle formats `build` and `install` produce from `requested`
+    /// (their format flags, or `None` for each plugin's defaults): every
+    /// format but the standalone, a `[[bin]]` that `run` builds. A plugin
+    /// left with none - a standalone-only one, say - is skipped with a
+    /// note rather than failing the run; only a run where every plugin is
+    /// fails.
+    pub(crate) fn resolve_bundles(
+        root: &Path,
+        plugins: &[&PluginDef],
+        requested: Option<&[PkgFormat]>,
+    ) -> Result<Self, CargoTruceError> {
+        let keep = |mut all: Vec<PkgFormat>| {
+            all.retain(|f| *f != PkgFormat::Standalone);
+            Ok(all)
+        };
+        Self::resolve_with(root, plugins, requested, keep, Empty::Skip)
+    }
+
+    fn resolve_with(
+        root: &Path,
+        plugins: &[&PluginDef],
+        requested: Option<&[PkgFormat]>,
+        keep: impl FnOnce(Vec<PkgFormat>) -> Result<Vec<PkgFormat>, CargoTruceError>,
+        empty: Empty,
+    ) -> Result<Self, CargoTruceError> {
         match requested {
-            Some(requested) => {
-                combine(&requested_lists(root, plugins, requested)?, requested, keep)
-            }
-            None => combine(&default_lists(root, plugins)?, &COMPILED_IN, keep),
+            Some(requested) => combine(
+                &requested_lists(root, plugins, requested)?,
+                requested,
+                keep,
+                empty,
+            ),
+            None => combine(&default_lists(root, plugins)?, &COMPILED_IN, keep, empty),
         }
     }
 
@@ -193,14 +227,24 @@ fn why_not(f: PkgFormat) -> String {
     }
 }
 
+/// What a run does with a plugin left with no format.
+#[derive(Clone, Copy)]
+enum Empty {
+    /// Fail naming it (a packager: its installer would be empty).
+    Fail,
+    /// Leave it out with a note (`build` / `install`), failing only when
+    /// every plugin is left out.
+    Skip,
+}
+
 /// The run's list (every plugin's formats in `order`, helper formats
 /// after, passed through `keep`) and each plugin's list narrowed to it.
-/// Fails naming a plugin left with no format: its installer would be
-/// empty.
+/// A plugin left with no format is handled per `empty`.
 fn combine(
     lists: &[(&PluginDef, Vec<PkgFormat>)],
     order: &[PkgFormat],
     keep: impl FnOnce(Vec<PkgFormat>) -> Result<Vec<PkgFormat>, CargoTruceError>,
+    empty: Empty,
 ) -> Result<PluginFormats, CargoTruceError> {
     let mut union: Vec<PkgFormat> = order
         .iter()
@@ -215,26 +259,40 @@ fn combine(
         }
     }
     let all = keep(union)?;
+    let labels = || all.iter().map(|f| f.label()).collect::<Vec<_>>().join(", ");
     let mut by_plugin = HashMap::new();
     for (p, l) in lists {
         let mine: Vec<PkgFormat> = all.iter().copied().filter(|f| l.contains(f)).collect();
-        if mine.is_empty() {
-            return Err(format!(
-                "{} can't be built in any of the selected formats ({}); leave it out \
-                 with -p or --suite, or pick formats it has",
-                p.name,
-                all.iter().map(|f| f.label()).collect::<Vec<_>>().join(", ")
-            )
-            .into());
+        if !mine.is_empty() {
+            by_plugin.insert(p.bundle_id.clone(), mine);
+            continue;
         }
-        by_plugin.insert(p.bundle_id.clone(), mine);
+        match empty {
+            Empty::Fail => {
+                return Err(format!(
+                    "{} can't be built in any of the selected formats ({}); leave it out \
+                     with -p or --suite, or pick formats it has",
+                    p.name,
+                    labels()
+                )
+                .into());
+            }
+            Empty::Skip => note_once(format!(
+                "note: {} has none of this run's formats ({}); skipping it.",
+                p.name,
+                labels()
+            )),
+        }
+    }
+    if by_plugin.is_empty() {
+        return Err("none of the selected plugins can be built in the selected formats".into());
     }
     Ok(PluginFormats { all, by_plugin })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PkgFormat, combine, select};
+    use super::{Empty, PkgFormat, combine, select};
     use crate::config::test_plugin;
     use std::collections::HashSet;
 
@@ -284,7 +342,7 @@ mod tests {
             PkgFormat::Vst2,
             PkgFormat::Standalone,
         ];
-        let pf = combine(&lists, &order, Ok).unwrap();
+        let pf = combine(&lists, &order, Ok, Empty::Fail).unwrap();
         assert_eq!(pf.all(), order);
         assert_eq!(
             pf.of(&synth),
@@ -296,10 +354,15 @@ mod tests {
         assert_eq!(with_standalone[0].bundle_id, "synth");
 
         // The OS filter narrows every plugin's list too.
-        let no_standalone = combine(&lists, &order, |mut v| {
-            v.retain(|f| *f != PkgFormat::Standalone);
-            Ok(v)
-        })
+        let no_standalone = combine(
+            &lists,
+            &order,
+            |mut v| {
+                v.retain(|f| *f != PkgFormat::Standalone);
+                Ok(v)
+            },
+            Empty::Fail,
+        )
         .unwrap();
         assert_eq!(no_standalone.of(&synth), [PkgFormat::Clap, PkgFormat::Vst3]);
     }
@@ -308,10 +371,26 @@ mod tests {
     fn a_plugin_left_with_nothing_fails() {
         let envelope = test_plugin("Envelope", "envelope");
         let lists = vec![(&envelope, Vec::new())];
-        let err = combine(&lists, &[PkgFormat::Standalone], Ok)
+        let err = combine(&lists, &[PkgFormat::Standalone], Ok, Empty::Fail)
             .err()
             .unwrap()
             .to_string();
         assert!(err.contains("Envelope can't be built"), "{err}");
+    }
+
+    /// `build` / `install` skip a plugin with none of the run's formats
+    /// (a standalone-only one beside a CLAP plugin), failing only when
+    /// every plugin is skipped.
+    #[test]
+    fn a_skipping_run_leaves_out_a_plugin_left_with_nothing() {
+        let gain = test_plugin("Gain", "gain");
+        let app = test_plugin("App", "app");
+        let lists = vec![(&gain, vec![PkgFormat::Clap]), (&app, Vec::new())];
+        let pf = combine(&lists, &[PkgFormat::Clap], Ok, Empty::Skip).unwrap();
+        assert_eq!(pf.of(&gain), [PkgFormat::Clap]);
+        assert_eq!(pf.of(&app), []);
+
+        let only_app = vec![(&app, Vec::new())];
+        assert!(combine(&only_app, &[PkgFormat::Clap], Ok, Empty::Skip).is_err());
     }
 }
