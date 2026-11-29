@@ -1003,6 +1003,46 @@ struct ConstEmptyOrdinalArray {
     bands: [Band; NO_BANDS],
 }
 
+// The length as an associated const of the struct itself.
+#[derive(Params)]
+struct SelfConstHashArray {
+    #[nested]
+    bands: [HashBand; Self::BANDS],
+}
+
+impl SelfConstHashArray {
+    const BANDS: usize = 3;
+}
+
+#[derive(Params)]
+#[params(id_scheme = "ordinal")]
+struct SelfConstBandArray {
+    #[param(id = 0, name = "Master", range = "linear(0, 1)", default = 0.5)]
+    master: FloatParam,
+    #[nested(base = 1, label = "Band")]
+    bands: [Band; Self::BANDS],
+}
+
+impl SelfConstBandArray {
+    const BANDS: usize = 3;
+}
+
+#[test]
+fn self_const_lengths_lay_out_like_literal_ones() {
+    assert_eq!(
+        layout(&SelfConstHashArray::new().param_infos()),
+        layout(&HashArray::new().param_infos()),
+    );
+    assert_eq!(
+        layout(&SelfConstHashArray::param_infos_static()),
+        layout(&HashArray::param_infos_static()),
+    );
+    assert_eq!(
+        layout(&SelfConstBandArray::new().param_infos()),
+        layout(&BandArray::new().param_infos()),
+    );
+}
+
 /// What hosts see of a params table: ids and both names, in order.
 fn layout(infos: &[truce_params::ParamInfo]) -> Vec<(u32, &'static str, &'static str)> {
     infos.iter().map(|i| (i.id, i.name, i.short_name)).collect()
