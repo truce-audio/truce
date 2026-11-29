@@ -3956,7 +3956,6 @@ dependencies = [
 name = "truce-example-arpeggio"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -3976,7 +3975,6 @@ dependencies = [
 name = "truce-example-block-drywet"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -3997,7 +3995,6 @@ dependencies = [
 name = "truce-example-block-gain"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4018,7 +4015,6 @@ dependencies = [
 name = "truce-example-block-gate"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4039,7 +4035,6 @@ dependencies = [
 name = "truce-example-block-saturate"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4060,7 +4055,6 @@ dependencies = [
 name = "truce-example-block-surround-meter"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4081,7 +4075,6 @@ dependencies = [
 name = "truce-example-block-widen"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4102,7 +4095,6 @@ dependencies = [
 name = "truce-example-cc-filter"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4122,7 +4114,6 @@ dependencies = [
 name = "truce-example-chord"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4142,7 +4133,6 @@ dependencies = [
 name = "truce-example-dasp-bitcrusher"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "dasp_sample",
  "truce",
  "truce-aax",
@@ -4163,7 +4153,6 @@ dependencies = [
 name = "truce-example-envelope"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4183,7 +4172,6 @@ name = "truce-example-eq"
 version = "7.0.1"
 dependencies = [
  "biquad",
- "clap-sys",
  "num-traits",
  "truce",
  "truce-aax",
@@ -4206,7 +4194,6 @@ dependencies = [
 name = "truce-example-fundsp-reverb-simple"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "fundsp",
  "truce",
  "truce-aax",
@@ -4227,7 +4214,6 @@ dependencies = [
 name = "truce-example-fundsp-reverb-worker"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "crossbeam-queue",
  "fundsp",
  "truce",
@@ -4249,7 +4235,6 @@ dependencies = [
 name = "truce-example-gain"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "hound",
  "truce",
  "truce-aax",
@@ -4271,7 +4256,6 @@ dependencies = [
 name = "truce-example-gain-egui"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "egui",
  "truce",
  "truce-aax",
@@ -4292,7 +4276,6 @@ dependencies = [
 name = "truce-example-gain-egui-aspect"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "egui",
  "truce",
  "truce-aax",
@@ -4313,7 +4296,6 @@ dependencies = [
 name = "truce-example-gain-iced"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4333,7 +4315,6 @@ dependencies = [
 name = "truce-example-gain-inplace"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4353,7 +4334,6 @@ dependencies = [
 name = "truce-example-gui-zoo"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4373,7 +4353,6 @@ dependencies = [
 name = "truce-example-gui-zoo-egui"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "egui",
  "png 0.17.16",
  "truce",
@@ -4395,7 +4374,6 @@ dependencies = [
 name = "truce-example-gui-zoo-iced"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "png 0.17.16",
  "truce",
  "truce-aax",
@@ -4416,7 +4394,6 @@ dependencies = [
 name = "truce-example-idle-anim"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4436,7 +4413,6 @@ dependencies = [
 name = "truce-example-midi-inspector"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "crossbeam-queue",
  "truce",
  "truce-aax",
@@ -4457,7 +4433,6 @@ dependencies = [
 name = "truce-example-mpe-spreader"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4476,7 +4451,6 @@ dependencies = [
 name = "truce-example-mpe-synth"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4496,7 +4470,6 @@ dependencies = [
 name = "truce-example-multiport"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "hound",
  "truce",
  "truce-aax",
@@ -4517,7 +4490,6 @@ dependencies = [
 name = "truce-example-sidechain"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4537,7 +4509,6 @@ dependencies = [
 name = "truce-example-state"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "egui",
  "truce",
  "truce-aax",
@@ -4558,7 +4529,6 @@ dependencies = [
 name = "truce-example-stepgate"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4578,7 +4548,6 @@ dependencies = [
 name = "truce-example-stereo-utility"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4598,7 +4567,6 @@ dependencies = [
 name = "truce-example-synth"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4620,7 +4588,6 @@ dependencies = [
 name = "truce-example-sysex-echo"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4639,7 +4606,6 @@ dependencies = [
 name = "truce-example-transpose"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -4659,7 +4625,6 @@ dependencies = [
 name = "truce-example-tremolo"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "egui",
  "truce",
  "truce-aax",

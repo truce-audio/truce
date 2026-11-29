@@ -11,6 +11,7 @@ Notable changes per release.
 - Editors: macOS opens the editor once its view is in a window (#234), and AU v3 drives `Editor::idle`.
 - Editors: a resizable built-in grid's minimum height is its shortest layout's, not its narrowest's, so a window dragged larger no longer jumps taller than the screen (the GUI Zoo GPU standalone grew to 1353 px).
 - CLAP: reversed discrete and enum parameters report as stepped.
+- CLAP: `truce::plugin!` builds when the plugin crate depends on another clap-sys version (#258). The plugin no longer needs clap-sys at all: drop `clap-sys` and `dep:clap-sys` from its `Cargo.toml`.
 
 ## 7.0.1
 

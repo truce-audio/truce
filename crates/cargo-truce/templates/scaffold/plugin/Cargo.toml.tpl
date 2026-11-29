@@ -38,7 +38,7 @@ required-features = ["standalone"]
 # dep.
 [features]
 default = {default_features | unescaped}
-clap = ["dep:truce-clap", "dep:clap-sys"]
+clap = ["dep:truce-clap"]
 vst3 = ["dep:truce-vst3"]
 {{ if has_standalone -}}
 standalone = ["dep:truce-standalone"]
@@ -61,7 +61,6 @@ truce-vst3 = \{ {dep_args | unescaped}, optional = true }
 {{ if has_standalone -}}
 truce-standalone = \{ {dep_args | unescaped}, features = ["gui"], optional = true }
 {{ endif -}}
-clap-sys = \{ version = "0.5", optional = true }
 {{ if is_workspace }}{{ else }}
 # Custom profile for `cargo truce install --shell`. The shell-mode
 # build (`cargo build --profile shell --features ...,shell`) lands the

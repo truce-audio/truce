@@ -2415,7 +2415,6 @@ dependencies = [
 name = "truce-example-gain-vizia"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
@@ -2435,7 +2434,6 @@ dependencies = [
 name = "truce-example-gui-zoo-vizia"
 version = "7.0.1"
 dependencies = [
- "clap-sys",
  "truce",
  "truce-aax",
  "truce-au",
