@@ -170,9 +170,10 @@ pub(crate) fn set_cli_install_scope(
     Ok(())
 }
 
-/// Print a per-message fallback note exactly once per `cargo truce`
-/// invocation. Keeps the install log readable when `--user` covers
-/// multiple plugins or formats that all hit the same guardrail.
+/// Print `note: <message>` exactly once per `cargo truce` invocation.
+/// Keeps the log readable when `--user` covers multiple plugins or
+/// formats that all hit the same guardrail, and when a packager's nested
+/// `cargo truce build` resolves the same format skips again.
 pub(crate) fn note_once(message: &str) {
     use std::collections::HashSet;
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
