@@ -34,7 +34,9 @@ impl PluginFormats {
         keep: impl FnOnce(Vec<PkgFormat>) -> Result<Vec<PkgFormat>, CargoTruceError>,
     ) -> Result<Self, CargoTruceError> {
         match requested {
-            Some(requested) => combine(&requested_lists(root, plugins, requested), requested, keep),
+            Some(requested) => {
+                combine(&requested_lists(root, plugins, requested)?, requested, keep)
+            }
             None => combine(&default_lists(root, plugins)?, &COMPILED_IN, keep),
         }
     }
@@ -106,11 +108,11 @@ fn requested_lists<'a>(
     root: &Path,
     plugins: &[&'a PluginDef],
     requested: &[PkgFormat],
-) -> Vec<(&'a PluginDef, Vec<PkgFormat>)> {
+) -> Result<Vec<(&'a PluginDef, Vec<PkgFormat>)>, CargoTruceError> {
     plugins
         .iter()
         .map(|p| {
-            let declared = crate::util::plugin_declared_features(root, &p.crate_name);
+            let declared = crate::util::plugin_declared_features(root, &p.crate_name)?;
             let (kept, skipped) = select(requested, &declared, has_standalone_bin(p));
             for f in skipped {
                 note_once(format!(
@@ -120,7 +122,7 @@ fn requested_lists<'a>(
                     f.label()
                 ));
             }
-            (*p, kept)
+            Ok((*p, kept))
         })
         .collect()
 }
@@ -150,7 +152,7 @@ fn default_lists<'a>(
     let enabled: Vec<HashSet<String>> = plugins
         .iter()
         .map(|p| crate::util::plugin_enabled_default_features(root, &p.crate_name))
-        .collect();
+        .collect::<Result<_, _>>()?;
     // The installed helper formats among anyone's defaults; a missing
     // helper is noted once here.
     let union: HashSet<String> = enabled.iter().flatten().cloned().collect();
