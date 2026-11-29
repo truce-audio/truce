@@ -278,12 +278,23 @@ pub(crate) fn cmd_package_windows(
                 // wraptool round-trip while keeping Authenticode for smoke
                 // tests.
                 if !opts.no_pace_sign && formats.iter().any(|f| matches!(f, PkgFormat::Aax)) {
+                    // Only the host arch stages AAX; there a missing
+                    // wrapper is an error, not a skip, or the installer
+                    // would ship it unsigned (or not at all) silently.
                     let staged = Staged { dir: &staging, p };
                     for &arch in &archs {
-                        let wrapper = staged.aax_wrapper(arch);
-                        if wrapper.exists() {
-                            pace_sign_aax(&wrapper)?;
+                        let Some(wrapper) = staged.expected(PkgFormat::Aax, arch) else {
+                            continue;
+                        };
+                        if !wrapper.exists() {
+                            return Err(format!(
+                                "{}: no staged AAX wrapper at {} to PACE-sign",
+                                p.name,
+                                wrapper.display()
+                            )
+                            .into());
                         }
+                        pace_sign_aax(&wrapper)?;
                     }
                 }
                 sign_files(&all_signable)?;
