@@ -216,7 +216,9 @@ fn read_preset_file(
                 .map_err(|_| format!("{}: param id \"{key}\" out of range", path.display()))?
         } else {
             match names {
-                Some(map) if !map.is_empty() => map
+                // A map with no names can still say why: every named
+                // param may sit in a skipped const-length array.
+                Some(map) if !map.is_empty() || !map.skipped.is_empty() => map
                     .resolve(key)
                     .map_err(|e| format!("{}: {e}", path.display()))?,
                 Some(ParamNameMap {
@@ -627,6 +629,33 @@ mod tests {
         let names = ParamNameMap::read(&const_array_tree("names-const-array"));
         assert_eq!(names.resolve("slew"), Ok(3));
         let err = names.resolve("level").unwrap_err();
+        assert!(
+            err.contains("`Root.step`") && err.contains("numeric ids"),
+            "{err}"
+        );
+    }
+
+    /// When every named param sits in a const-length array, the map has
+    /// no names at all, but a named key still says why rather than
+    /// suggesting the plugin was never built.
+    #[test]
+    fn a_named_key_when_every_param_is_in_a_const_array_says_why() {
+        let dir = const_array_tree("names-only-const-array");
+        std::fs::write(
+            dir.join("Root.params.toml"),
+            "scheme = \"hash\"\n\
+             [[nested]]\ntype = \"Step\"\nfield = \"step\"\narray_len_const = \"NUM_STEPS\"\n",
+        )
+        .unwrap();
+        let names = ParamNameMap::read(&dir);
+        assert!(names.is_empty());
+        let preset = dir.join("p.preset");
+        std::fs::write(
+            &preset,
+            "uuid = \"5b3c9a1e-7f02-4d6b-9c41-08a4e2d11a30\"\nname = \"P\"\n[params]\nlevel = 1.0\n",
+        )
+        .unwrap();
+        let err = read_single_preset(&preset, Some(&names)).err().unwrap();
         assert!(
             err.contains("`Root.step`") && err.contains("numeric ids"),
             "{err}"
