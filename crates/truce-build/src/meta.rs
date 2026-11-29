@@ -203,8 +203,8 @@ pub fn resolve_root(meta_dir: &Path, root_struct: &str) -> Result<ResolvedRoot, 
 }
 
 /// [`resolve_root`] that skips, rather than refuses, a `#[nested]` array
-/// of const length under the default hash id scheme, returning a
-/// description of each one it skipped.
+/// of const length when neither its struct nor any enclosing one uses the
+/// ordinal id scheme, returning a description of each one it skipped.
 ///
 /// The walk can't evaluate the const, so the array's params are left
 /// out; every other param resolves as usual, since each group's ids are
@@ -215,8 +215,9 @@ pub fn resolve_root(meta_dir: &Path, root_struct: &str) -> Result<ResolvedRoot, 
 ///
 /// # Errors
 ///
-/// As [`resolve_root`], and for a const-length array under the ordinal
-/// id scheme, where everything after it packs by its length.
+/// As [`resolve_root`], and for a const-length array with an ordinal
+/// struct at or above it, where groups after it pack by a count that
+/// includes its length.
 pub fn resolve_root_partial(
     meta_dir: &Path,
     root_struct: &str,
@@ -249,6 +250,7 @@ fn walk_root(
         &mut out,
         &mut HashSet::new(),
         false,
+        false,
     )?;
     Ok(out)
 }
@@ -259,6 +261,9 @@ fn walk_root(
 /// Returns, per parameter this call appended, whether it sits under a
 /// `#[nested]` array (its name is array-qualified) - a parent single
 /// group prefixes its label onto exactly those, as the runtime does.
+///
+/// `packed`: an enclosing struct uses the ordinal scheme, so the number
+/// of params this one adds places the groups after it.
 fn walk(
     meta_dir: &Path,
     struct_name: &str,
@@ -266,6 +271,7 @@ fn walk(
     out: &mut Walked,
     ancestors: &mut HashSet<String>,
     qualify: bool,
+    packed: bool,
 ) -> Result<Vec<bool>, String> {
     // Track the active path, not every visited struct: the same Params
     // type reused in two `#[nested]` slots must be walked twice, but a
@@ -350,10 +356,14 @@ fn walk(
                     "`{struct_name}.{}` is a #[nested] array of const length `{len}`",
                     slot_field.unwrap_or(child),
                 );
-                // A lenient walk leaves the array out. Only under the hash
-                // scheme: there no other group's ids depend on its length,
-                // while under ordinal every later group packs after it.
-                if hash_scheme && let Some(skipped) = &mut out.skipped {
+                // A lenient walk leaves the array out, but only when no
+                // group's ids depend on its length: this struct and every
+                // enclosing one use the hash scheme. Under an ordinal one,
+                // later groups pack after a count that includes it.
+                if hash_scheme
+                    && !packed
+                    && let Some(skipped) = &mut out.skipped
+                {
                     skipped.push(what);
                     continue;
                 }
@@ -406,6 +416,7 @@ fn walk(
                     out,
                     ancestors,
                     qualify || array.is_some(),
+                    packed || !hash_scheme,
                 )?;
                 if let Some(salt) = salt {
                     for p in &mut out.root.params[before..] {
@@ -744,6 +755,30 @@ mod tests {
         )
         .expect_err("ordinal ids after the array depend on its length");
         assert!(err.contains("`MAX_STEPS`"), "{err}");
+    }
+
+    /// A hash struct's const array under an ordinal parent still shifts
+    /// the parent's later groups, which pack after the hash struct's
+    /// param count, so the lenient walk refuses it rather than resolve
+    /// those groups to the wrong ids.
+    #[test]
+    fn partial_walk_refuses_a_const_array_under_an_ordinal_ancestor() {
+        let err = with_tree(
+            "partial-ord-ancestor",
+            &[
+                (
+                    "Root",
+                    "scheme = \"ordinal\"\n\
+                     [[nested]]\ntype = \"Bank\"\nfield = \"bank\"\n\
+                     [[nested]]\ntype = \"Step\"\nfield = \"tail\"\n",
+                ),
+                ("Bank", &slew_beside_const_steps("hash")),
+                ("Step", STEP),
+            ],
+            |dir| resolve_root_partial(dir, "Root"),
+        )
+        .expect_err("the ordinal parent packs `tail` after the array");
+        assert!(err.contains("`Bank.step`"), "{err}");
     }
 
     /// A cycle through `#[nested]` is rejected rather than recursed
