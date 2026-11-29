@@ -1144,8 +1144,15 @@ fn std_f64_const(path: &syn::Path) -> Option<f64> {
 /// Split a `#[nested]` field's type into its element `Params` type and
 /// optional array length. `[T; N]` yields `(T, Some(N))`; any other
 /// type yields `(ty, None)`. The length is a literal or any const
-/// expression (`[T; MAX_BANDS]`); see [`ArrayLen`].
-fn nested_elem_and_len(ty: &syn::Type) -> Result<(syn::Type, Option<ArrayLen>), syn::Error> {
+/// expression (`[T; MAX_BANDS]`, `[T; Self::BANDS]`); see [`ArrayLen`].
+///
+/// `Self` in a const length is rewritten to `struct_name`: the generated
+/// code uses the length in nested items (`const`s, `static`s), where
+/// `Self` doesn't name the outer impl's type.
+fn nested_elem_and_len(
+    ty: &syn::Type,
+    struct_name: &syn::Ident,
+) -> Result<(syn::Type, Option<ArrayLen>), syn::Error> {
     let syn::Type::Array(arr) = ty else {
         return Ok((ty.clone(), None));
     };
@@ -1154,9 +1161,26 @@ fn nested_elem_and_len(ty: &syn::Type) -> Result<(syn::Type, Option<ArrayLen>), 
             lit: syn::Lit::Int(lit),
             ..
         }) => ArrayLen::Literal(lit.base10_parse::<usize>()?),
-        other => ArrayLen::Const(other.clone()),
+        other => ArrayLen::Const(syn::parse2(replace_self(quote! { #other }, struct_name))?),
     };
     Ok(((*arr.elem).clone(), Some(len)))
+}
+
+/// `tokens` with every `Self` replaced by `with`, nested groups included.
+fn replace_self(tokens: proc_macro2::TokenStream, with: &syn::Ident) -> proc_macro2::TokenStream {
+    use proc_macro2::{Group, TokenTree};
+    tokens
+        .into_iter()
+        .map(|tt| match tt {
+            TokenTree::Ident(i) if i == "Self" => TokenTree::Ident(with.clone()),
+            TokenTree::Group(g) => {
+                let mut out = Group::new(g.delimiter(), replace_self(g.stream(), with));
+                out.set_span(g.span());
+                TokenTree::Group(out)
+            }
+            other => other,
+        })
+        .collect()
 }
 
 /// Collect parameter fields, nested fields, and meter fields from a struct.
@@ -1168,7 +1192,7 @@ type CollectedFields = (
     Vec<proc_macro2::TokenStream>,
 );
 
-fn collect_fields(fields: &Fields) -> CollectedFields {
+fn collect_fields(fields: &Fields, struct_name: &syn::Ident) -> CollectedFields {
     let Fields::Named(named) = fields else {
         return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     };
@@ -1195,7 +1219,7 @@ fn collect_fields(fields: &Fields) -> CollectedFields {
         }
 
         if has_nested_attr(f) {
-            match nested_elem_and_len(&f.ty).and_then(|(ty, len)| {
+            match nested_elem_and_len(&f.ty, struct_name).and_then(|(ty, len)| {
                 parse_nested_attr(f).map(|(base, label)| (ty, len, base, label))
             }) {
                 Ok((ty, array_len, base, label)) => nested.push(NestedField {
@@ -2292,7 +2316,7 @@ pub fn derive_params(input: TokenStream) -> TokenStream {
     };
 
     let (mut param_fields, nested_fields, mut meter_fields, skip_fields, nested_type_errors) =
-        collect_fields(fields);
+        collect_fields(fields, struct_name);
 
     // `#[persist]` fields are non-params the host saves alongside param
     // values (editor-editable config). Also present in `skip_fields` so
