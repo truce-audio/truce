@@ -291,7 +291,16 @@ pub(crate) fn cmd_package_linux(
             no_installer,
         };
 
-        if selection.want_per_plugin() {
+        // `--no-installer` stages every selected plugin's tree, suite
+        // members included, even with `--no-per-plugin`: the trees are
+        // what a later `--assemble-from` builds every tarball from, as on
+        // macOS and Windows.
+        if no_installer {
+            eprintln!("Staging");
+            for plugin in &selected_plugins {
+                build_per_plugin_tarball(&ctx, plugin)?;
+            }
+        } else if selection.want_per_plugin() {
             eprintln!("Per-plugin tarballs");
             for plugin in &selected_plugins {
                 build_per_plugin_tarball(&ctx, plugin)?;
