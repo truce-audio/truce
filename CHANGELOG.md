@@ -4,16 +4,15 @@ Notable changes per release.
 
 ## 7.0.2
 
-- CLI: `cargo truce package --assemble-from <DIR>` builds installers from existing bundles (e.g. signed elsewhere), packaged as found; Linux gains `--no-installer` to stage them.
-- CLI: `package`, `build` and `install` use each plugin's own default formats instead of the workspace's combined ones, and `package --suite` builds only the suite's members.
-- CLI: Windows packages PACE-sign AAX again.
 - Params: `#[nested]` array lengths can be consts (#229); LV2 still needs a literal.
 - Editors: macOS opens the editor once its view is in a window (#234), and AU v3 drives `Editor::idle`.
 - Editors: a resizable built-in grid's minimum height is its shortest layout's, not its narrowest's, so a window dragged larger no longer jumps taller than the screen (the GUI Zoo GPU standalone grew to 1353 px).
 - CLAP: reversed discrete and enum parameters report as stepped.
-- Standalone (Linux/X11): a held QWERTY key plays one note instead of retriggering at the key-repeat rate (#255), from baseview-truce 0.2.1, which reports X11 auto-repeat as a repeated key-down as macOS and Windows do. Existing plugin projects pick it up with `cargo update -p baseview-truce`.
-- vizia: editors run the same baseview as the other GUI backends (baseview-truce 0.2.1); they were on 0.1.1-truce.13, without forwarding unused keys to the host.
-- CLAP: `truce::plugin!` builds when the plugin crate depends on another clap-sys version (#258). The plugin no longer needs clap-sys at all: drop `clap-sys` and `dep:clap-sys` from its `Cargo.toml`.
+- CLAP: plugins no longer need a `clap-sys` dependency, so any version of it in theirs is fine (#258).
+- Standalone (Linux): a held QWERTY key no longer retriggers its note (#255).
+- CLI: `cargo truce package --assemble-from <DIR>` builds installers from existing bundles (e.g. signed elsewhere), packaged as found; Linux gains `--no-installer` to stage them.
+- CLI: `package`, `build` and `install` use each plugin's own default formats instead of the workspace's combined ones, and `package --suite` builds only the suite's members.
+- CLI: Windows packages PACE-sign AAX again.
 
 ## 7.0.1
 
