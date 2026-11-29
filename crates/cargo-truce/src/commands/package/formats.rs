@@ -113,16 +113,32 @@ fn requested_lists<'a>(
             let declared = crate::util::plugin_declared_features(root, &p.crate_name);
             let (kept, skipped) = select(requested, &declared, has_standalone_bin(p));
             for f in skipped {
-                eprintln!(
+                note_once(format!(
                     "note: {} {}; packaging it without {}.",
                     p.name,
                     why_not(f),
                     f.label()
-                );
+                ));
             }
             (*p, kept)
         })
         .collect()
+}
+
+/// Print `note` unless this process already has. A packager that runs
+/// `cargo truce build` (Linux) resolves the same formats twice, and
+/// would otherwise print each skip note twice.
+fn note_once(note: String) {
+    use std::sync::{Mutex, OnceLock};
+    static PRINTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let mut printed = PRINTED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !printed.contains(&note) {
+        eprintln!("{note}");
+        printed.insert(note);
+    }
 }
 
 /// Each plugin's own default formats: those its `[features].default`
