@@ -5,6 +5,7 @@
 //! `--workspace` modes, which live in the [`scaffold`] module).
 //! Every other subcommand goes through [`run`].
 
+mod bundle_plist;
 mod commands;
 mod config;
 pub(crate) mod dirs;
