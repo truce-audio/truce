@@ -66,6 +66,11 @@ pub struct AuPluginDescriptor {
     /// route a separate source to. `num_inputs` stays the **main** input
     /// bus width (element 0).
     pub sidechain_in_channels: u32,
+    /// Output buses after the first, as auxiliary AU output elements
+    /// (see `au_shim_types.h`).
+    pub aux_out_count: u32,
+    pub aux_out_channels: *const u32,
+    pub aux_out_names: *const *const c_char,
 }
 
 /// Parameter descriptor for the `ObjC` shim.
@@ -107,7 +112,7 @@ pub struct AuParamDescriptor {
 /// appended `set_render_mode`. v5: appended `param_parse_value`. v6:
 /// appended `gui_idle`. v7: appended `gui_has_aspect_lock`. v8: appended
 /// `gui_wants_idle`.
-pub const TRUCE_AU_ABI_VERSION: u32 = 0x5441_7508;
+pub const TRUCE_AU_ABI_VERSION: u32 = 0x5441_7509;
 
 /// Callbacks from the `ObjC` shim into Rust.
 #[repr(C)]

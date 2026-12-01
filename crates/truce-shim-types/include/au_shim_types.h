@@ -50,7 +50,9 @@
 // it.
 #define TRUCE_AU_ABI_MAGIC_MASK 0xFFFFFF00u
 #define TRUCE_AU_ABI_MAGIC 0x54417500u
-#define TRUCE_AU_ABI_VERSION 0x54417508u
+// v9: appended `aux_out_count` / `aux_out_channels` / `aux_out_names` to
+// `AuPluginDescriptor`; gate on abi_version >= v9 before reading them.
+#define TRUCE_AU_ABI_VERSION 0x54417509u
 
 typedef struct {
     uint8_t component_type[4];
@@ -112,6 +114,14 @@ typedef struct {
      * separate source to; `num_inputs` is the main input bus (element 0).
      * Append-only, so an out-of-date shim ignores it. */
     uint32_t sidechain_in_channels;
+    /* Auxiliary output buses: the default layout's output buses after the
+     * first, exposed as kAudioUnitScope_Output elements 1..aux_out_count.
+     * Each has a fixed width `aux_out_channels[i]` and a display name; its
+     * channels follow the main output's in the flat array handed to
+     * cb_process. `aux_out_count == 0` keeps a single output element. */
+    uint32_t aux_out_count;
+    const uint32_t *aux_out_channels;
+    const char *const *aux_out_names;
 } AuPluginDescriptor;
 
 typedef struct {

@@ -207,6 +207,17 @@ vst3_subcategory = "Tools"
 au3_name = "Truce Sidechain (AUv3)"
 
 [[plugin]]
+name = "Truce Multi-Out"
+bundle_id = "multiout"
+crate = "truce-example-multiout"
+category = "instrument"
+fourcc = "TMou"
+au3_subtype = "TMo3"
+au_tag = "Synthesizer"
+vst3_subcategory = "Instrument|Drum"
+au3_name = "Truce Multi-Out (AUv3)"
+
+[[plugin]]
 name = "Truce Synth"
 bundle_id = "synth"
 crate = "truce-example-synth"

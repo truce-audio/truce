@@ -2545,6 +2545,45 @@ fn au_max_aux_input_buses(layouts: &[BusLayout]) -> usize {
         .unwrap_or(0)
 }
 
+/// Output buses after the first become auxiliary AU output elements:
+/// `(main element width, aux count, aux widths, aux names)`. The main
+/// element then carries only the first bus's width, not the total. With a
+/// single output bus this returns `num_outputs` and no auxiliary elements.
+/// The arrays are leaked: they live for the process, like the descriptor.
+fn au_aux_outputs(
+    layouts: &[BusLayout],
+    num_outputs: u32,
+) -> (u32, u32, *const u32, *const *const c_char) {
+    let outputs: Vec<(u32, &'static str)> = layouts
+        .first()
+        .map(|l| {
+            l.outputs
+                .iter()
+                .map(|b| (b.channels.channel_count(), b.name))
+                .collect()
+        })
+        .unwrap_or_default();
+    if outputs.len() < 2 {
+        return (num_outputs, 0, std::ptr::null(), std::ptr::null());
+    }
+    let chans: Vec<u32> = outputs[1..].iter().map(|b| b.0).collect();
+    let names: Vec<*const c_char> = outputs[1..]
+        .iter()
+        .map(|b| {
+            CString::new(b.1)
+                .unwrap_or_default()
+                .into_raw()
+                .cast_const()
+        })
+        .collect();
+    (
+        outputs[0].0,
+        len_u32(chans.len()),
+        Box::leak(chans.into_boxed_slice()).as_ptr(),
+        Box::leak(names.into_boxed_slice()).as_ptr(),
+    )
+}
+
 fn register_au_inner<P: PluginExport>(num_inputs: u32, num_outputs: u32) {
     let info = P::info();
 
@@ -2637,6 +2676,9 @@ fn register_au_inner<P: PluginExport>(num_inputs: u32, num_outputs: u32) {
     // `sidechain_in` at 0.
     let num_inputs = layouts.first().map_or(num_inputs, main_in_of);
 
+    let (num_outputs, aux_out_count, aux_out_channels, aux_out_names) =
+        au_aux_outputs(&layouts, num_outputs);
+
     let descriptor = Box::leak(Box::new(AuPluginDescriptor {
         component_type: info.au_type,
         component_subtype: info.fourcc,
@@ -2657,6 +2699,9 @@ fn register_au_inner<P: PluginExport>(num_inputs: u32, num_outputs: u32) {
         layout_out_channels,
         num_layouts,
         sidechain_in_channels: sidechain_in,
+        aux_out_count,
+        aux_out_channels,
+        aux_out_names,
     }));
 
     let callbacks = Box::leak(Box::new(AuCallbacks {
