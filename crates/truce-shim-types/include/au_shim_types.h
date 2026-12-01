@@ -50,7 +50,9 @@
 // it.
 #define TRUCE_AU_ABI_MAGIC_MASK 0xFFFFFF00u
 #define TRUCE_AU_ABI_MAGIC 0x54417500u
-#define TRUCE_AU_ABI_VERSION 0x54417508u
+// v9: appended `aux_out_count` / `aux_out_channels` / `aux_out_names` to
+// `AuPluginDescriptor`; gate on abi_version >= v9 before reading them.
+#define TRUCE_AU_ABI_VERSION 0x54417509u
 
 typedef struct {
     uint8_t component_type[4];

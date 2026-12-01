@@ -112,7 +112,7 @@ pub struct AuParamDescriptor {
 /// appended `set_render_mode`. v5: appended `param_parse_value`. v6:
 /// appended `gui_idle`. v7: appended `gui_has_aspect_lock`. v8: appended
 /// `gui_wants_idle`.
-pub const TRUCE_AU_ABI_VERSION: u32 = 0x5441_7508;
+pub const TRUCE_AU_ABI_VERSION: u32 = 0x5441_7509;
 
 /// Callbacks from the `ObjC` shim into Rust.
 #[repr(C)]

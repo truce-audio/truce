@@ -249,7 +249,27 @@ class TruceAUAudioUnit: AUAudioUnit {
                           code: Int(kAudioUnitErr_FormatNotSupported))
         }
         let outBus = try AUAudioUnitBus(format: outputFmt)
-        _outputBusArray = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outBus])
+        var outBusses = [outBus]
+        if truceAbiTailVersion(callbacks) >= 9,
+           descriptor.pointee.aux_out_count > 0,
+           let auxChans = descriptor.pointee.aux_out_channels {
+            outBus.name = "Main"
+            let nAux = min(Int(descriptor.pointee.aux_out_count), 16)
+            let auxNames = descriptor.pointee.aux_out_names
+            for i in 0..<nAux {
+                let ch = auxChans[i]
+                guard ch > 0, let auxFmt = truceAudioFormat(sampleRate: 44100, channels: ch) else {
+                    throw NSError(domain: NSOSStatusErrorDomain,
+                                  code: Int(kAudioUnitErr_FormatNotSupported))
+                }
+                let auxBus = try AUAudioUnitBus(format: auxFmt)
+                if let names = auxNames, let cName = names[i] {
+                    auxBus.name = String(cString: cName)
+                }
+                outBusses.append(auxBus)
+            }
+        }
+        _outputBusArray = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: outBusses)
 
         buildParameterTree()
 
@@ -473,6 +493,8 @@ class TruceAUAudioUnit: AUAudioUnit {
         scMaxFrames: Int,
         mainInScratch: UnsafeMutablePointer<Float>?,
         mainInABL: UnsafeMutableAudioBufferListPointer?,
+        auxOutScratch: UnsafeMutablePointer<Float>?,
+        auxTotalOut: UInt32,
         midi2Buf: UnsafeMutablePointer<AuMidi2Event>,
         paramBuf: UnsafeMutablePointer<AuParamEvent>,
         transportBuf: UnsafeMutablePointer<AuTransportSnapshot>,
@@ -583,12 +605,11 @@ class TruceAUAudioUnit: AUAudioUnit {
         // the negotiated bus - reflected in the buffer count - is the
         // authority. Clamp to it and hand the plugin the real widths, not
         // the descriptor's, so it never sees nil channel pointers.
-        let actualOut = UInt32(min(Int(numOut), bufCount))
         for i in 0..<32 { inPtrs[i] = nil; outPtrs[i] = nil }
         let actualIn: UInt32
         if let mainInScratch = mainInScratch {
-            // Input staged separately (numIn > numOut): hand the plugin all
-            // numIn channels from the scratch, not the narrower output ABL.
+            // Input staged separately (numIn > numOut, or multi-bus output):
+            // hand the plugin all numIn channels from the scratch.
             actualIn = min(numIn, 32)
             for c in 0..<Int(actualIn) {
                 inPtrs[c] = UnsafePointer(mainInScratch.advanced(by: c * scMaxFrames))
@@ -604,8 +625,20 @@ class TruceAUAudioUnit: AUAudioUnit {
                 inPtrs[c] = UnsafePointer(p)
             }
         }
-        for c in 0..<Int(actualOut) {
-            outPtrs[c] = abl[c].mData?.assumingMemoryBound(to: Float.self)
+        let actualOut: UInt32
+        if let auxOutScratch = auxOutScratch, auxTotalOut > 0 {
+            // Multi-bus output: stage all main + auxiliary output channels in
+            // the flat scratch buffer so every bus pulled for this sample time
+            // can copy its slice without re-running the plugin.
+            actualOut = min(auxTotalOut, 32)
+            for c in 0..<Int(actualOut) {
+                outPtrs[c] = auxOutScratch.advanced(by: c * scMaxFrames)
+            }
+        } else {
+            actualOut = UInt32(min(Int(numOut), bufCount))
+            for c in 0..<Int(actualOut) {
+                outPtrs[c] = abl[c].mData?.assumingMemoryBound(to: Float.self)
+            }
         }
 
         // Pull the sidechain input (bus 1) into scratch and append its
@@ -859,12 +892,35 @@ class TruceAUAudioUnit: AUAudioUnit {
         let scABL: UnsafeMutableAudioBufferListPointer? =
             scCh > 0 ? AudioBufferList.allocate(maximumBuffers: scCh) : nil
 
+        // Auxiliary output bus staging. When the plugin declares extra output
+        // buses (drum direct outs, stems), all output channels [main..., aux...]
+        // are rendered once per sample time into `auxOutScratch`, and each bus
+        // the host pulls for that sample time copies its own slice. Single-bus
+        // plugins leave these nil and keep the zero-copy path unchanged.
+        let auxBusCount = max(0, _outputBusArray.count - 1)
+        var auxBusOffsets: [Int] = []
+        var auxBusWidths: [Int] = []
+        var auxTotalOutCount = 0
+        if auxBusCount > 0 {
+            for b in 0..<_outputBusArray.count {
+                let w = Int(_outputBusArray[b].format.channelCount)
+                auxBusOffsets.append(auxTotalOutCount)
+                auxBusWidths.append(w)
+                auxTotalOutCount += w
+            }
+            auxTotalOutCount = min(auxTotalOutCount, 32)
+        }
+        let auxOutScratch: UnsafeMutablePointer<Float>? =
+            auxTotalOutCount > 0
+                ? UnsafeMutablePointer<Float>.allocate(capacity: auxTotalOutCount * scMaxFrames) : nil
+        let auxLastTime = UnsafeMutablePointer<Double>.allocate(capacity: 1)
+        auxLastTime.initialize(to: -1.0)
+        let auxRenderedOnce = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
+        auxRenderedOnce.initialize(to: false)
+
         // Main-input staging for N-in/M-out layouts with N>M (a 2->1 sum, a
-        // 4->2 downmix). The in-place pull writes the input into the output
-        // ABL, which is only M buffers wide, so the extra input channels
-        // would be dropped. In that case pull into a dedicated scratch of
-        // numIn channels instead; numIn<=numOut keeps the zero-copy path.
-        let mainInSeparate = numIn > numOut
+        // 4->2 downmix), or when auxiliary output buses stage output separately.
+        let mainInSeparate = numIn > numOut || (numIn > 0 && auxBusCount > 0)
         let mainInScratch: UnsafeMutablePointer<Float>? =
             mainInSeparate
                 ? UnsafeMutablePointer<Float>.allocate(capacity: Int(numIn) * scMaxFrames) : nil
@@ -898,24 +954,77 @@ class TruceAUAudioUnit: AUAudioUnit {
             hostWantsMidi1 = false
         }
 
-        return { _, timestamp, frameCount, _, outputData, events, pull in
-            return TruceAUAudioUnit.render(
-                ctx: ctx, cb: cb, numIn: numIn, numOut: numOut,
-                timestamp: timestamp, frameCount: frameCount,
-                outputData: outputData, events: events, pull: pull,
-                inPtrs: inPtrs, outPtrs: outPtrs, midiBuf: midiBuf,
-                scCh: scCh, scScratch: scScratch, scABL: scABL, scMaxFrames: scMaxFrames,
-                mainInScratch: mainInScratch, mainInABL: mainInABL,
-                midi2Buf: midi2Buf,
-                paramBuf: paramBuf,
-                transportBuf: transportBuf,
-                sysexOutScratch: sysexOutScratch,
-                sysexOutScratchCap: sysexOutScratchCap,
-                musicalContext: musicalContext,
-                transportState: transportState,
-                midiOutputBlock: midiOutputBlock,
-                midiOutputListBlock: midiOutputListBlock,
-                hostWantsMidi1: hostWantsMidi1)
+        let auxTotalOutU32 = UInt32(auxTotalOutCount)
+        return { actionFlags, timestamp, frameCount, outputBusNumber, outputData, events, pull in
+            if auxBusCount == 0 {
+                return TruceAUAudioUnit.render(
+                    ctx: ctx, cb: cb, numIn: numIn, numOut: numOut,
+                    timestamp: timestamp, frameCount: frameCount,
+                    outputData: outputData, events: events, pull: pull,
+                    inPtrs: inPtrs, outPtrs: outPtrs, midiBuf: midiBuf,
+                    scCh: scCh, scScratch: scScratch, scABL: scABL, scMaxFrames: scMaxFrames,
+                    mainInScratch: mainInScratch, mainInABL: mainInABL,
+                    auxOutScratch: nil, auxTotalOut: 0,
+                    midi2Buf: midi2Buf,
+                    paramBuf: paramBuf,
+                    transportBuf: transportBuf,
+                    sysexOutScratch: sysexOutScratch,
+                    sysexOutScratchCap: sysexOutScratchCap,
+                    musicalContext: musicalContext,
+                    transportState: transportState,
+                    midiOutputBlock: midiOutputBlock,
+                    midiOutputListBlock: midiOutputListBlock,
+                    hostWantsMidi1: hostWantsMidi1)
+            }
+            guard outputBusNumber <= auxBusCount, let auxScratch = auxOutScratch else {
+                return kAudioUnitErr_InvalidElement
+            }
+            if frameCount > UInt32(scMaxFrames) {
+                return kAudioUnitErr_TooManyFramesToProcess
+            }
+            let timeValid = (timestamp.pointee.mFlags.rawValue &
+                             AudioTimeStampFlags.sampleTimeValid.rawValue) != 0
+            let fresh = !auxRenderedOnce.pointee || !timeValid
+                || timestamp.pointee.mSampleTime != auxLastTime.pointee
+            if fresh {
+                let err = TruceAUAudioUnit.render(
+                    ctx: ctx, cb: cb, numIn: numIn, numOut: numOut,
+                    timestamp: timestamp, frameCount: frameCount,
+                    outputData: outputData, events: events, pull: pull,
+                    inPtrs: inPtrs, outPtrs: outPtrs, midiBuf: midiBuf,
+                    scCh: scCh, scScratch: scScratch, scABL: scABL, scMaxFrames: scMaxFrames,
+                    mainInScratch: mainInScratch, mainInABL: mainInABL,
+                    auxOutScratch: auxScratch, auxTotalOut: auxTotalOutU32,
+                    midi2Buf: midi2Buf,
+                    paramBuf: paramBuf,
+                    transportBuf: transportBuf,
+                    sysexOutScratch: sysexOutScratch,
+                    sysexOutScratchCap: sysexOutScratchCap,
+                    musicalContext: musicalContext,
+                    transportState: transportState,
+                    midiOutputBlock: midiOutputBlock,
+                    midiOutputListBlock: midiOutputListBlock,
+                    hostWantsMidi1: hostWantsMidi1)
+                if err != noErr { return err }
+                auxLastTime.pointee = timeValid ? timestamp.pointee.mSampleTime : -1.0
+                auxRenderedOnce.pointee = true
+            }
+            let first = auxBusOffsets[outputBusNumber]
+            let count = auxBusWidths[outputBusNumber]
+            let dstABL = UnsafeMutableAudioBufferListPointer(outputData)
+            let byteCount = Int(frameCount) * MemoryLayout<Float>.size
+            let nCopy = min(count, dstABL.count)
+            for c in 0..<nCopy where first + c < auxTotalOutCount {
+                let src = auxScratch.advanced(by: (first + c) * scMaxFrames)
+                if let dst = dstABL[c].mData {
+                    memcpy(dst, src, byteCount)
+                } else {
+                    dstABL[c].mData = UnsafeMutableRawPointer(src)
+                }
+                dstABL[c].mDataByteSize = UInt32(byteCount)
+            }
+            actionFlags.pointee.remove(.unitRenderAction_OutputIsSilence)
+            return noErr
         }
     }
 
