@@ -2,6 +2,11 @@
 
 Notable changes per release.
 
+## Unreleased
+
+- AU v2: output buses after the first become extra output elements, each with its own fixed-width stream format and name (`kAudioUnitProperty_ElementName`). A plug-in that declares a stereo main plus auxiliary outputs (drum direct outs, stems) now gets them routable in AU v2 hosts, as it already did on CLAP and VST3; before, AU v2 exposed one element and the auxiliary channels never reached the host. The plug-in still runs once per block: every element the host pulls for the same sample time is served from that block. Plug-ins with a single output bus are unchanged. AU v3 is not covered yet.
+- Examples: `truce-example-multiout`, three synthesised drums with a stereo mix and a pre-fader mono output per drum.
+
 ## 7.0.2
 
 - Params: `#[nested]` array lengths can be consts (#229); LV2 still needs a literal. The build metadata they need is schema 2, which tools built against an older truce refuse rather than misread.

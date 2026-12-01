@@ -66,6 +66,11 @@ pub struct AuPluginDescriptor {
     /// route a separate source to. `num_inputs` stays the **main** input
     /// bus width (element 0).
     pub sidechain_in_channels: u32,
+    /// Output buses after the first, as auxiliary AU output elements
+    /// (see `au_shim_types.h`).
+    pub aux_out_count: u32,
+    pub aux_out_channels: *const u32,
+    pub aux_out_names: *const *const c_char,
 }
 
 /// Parameter descriptor for the `ObjC` shim.

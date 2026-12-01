@@ -4467,6 +4467,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "truce-example-multiout"
+version = "7.0.2"
+dependencies = [
+ "truce",
+ "truce-aax",
+ "truce-au",
+ "truce-clap",
+ "truce-core",
+ "truce-gui",
+ "truce-gui-types",
+ "truce-loader",
+ "truce-params",
+ "truce-standalone",
+ "truce-test",
+ "truce-vst2",
+ "truce-vst3",
+]
+
+[[package]]
 name = "truce-example-multiport"
 version = "7.0.2"
 dependencies = [

@@ -33,6 +33,12 @@ typedef struct {
 
     AudioStreamBasicDescription inputFormat;
     AudioStreamBasicDescription outputFormat;
+    // Auxiliary output elements 1..aux_out_count, and the sample time of
+    // the last processed block (every element pulled for the same time
+    // reuses it instead of running the plugin again).
+    AudioStreamBasicDescription auxFormat[16];
+    Float64 lastRenderSampleTime;
+    Boolean renderedOnce;
     double sampleRate;
     UInt32 maxFramesPerSlice;
     Boolean initialized;
@@ -205,6 +211,17 @@ static bool layout_pair_supported(uint32_t in, uint32_t out) {
     }
     return false;
 }
+
+// Auxiliary output elements (output buses after the first).
+static uint32_t aux_count(void) {
+    return g_descriptor->aux_out_count > 16 ? 16 : g_descriptor->aux_out_count;
+}
+static uint32_t aux_offset(uint32_t k) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < k && i < aux_count(); i++) n += g_descriptor->aux_out_channels[i];
+    return n;
+}
+static uint32_t aux_total_channels(void) { return aux_offset(aux_count()); }
 
 static void notify_listeners(TruceAUv2 *inst, AudioUnitPropertyID prop,
                              AudioUnitScope scope, AudioUnitElement elem) {
@@ -449,6 +466,9 @@ static OSStatus au_v2_open(void *self_, AudioComponentInstance instance) {
 
     if (g_descriptor->num_outputs > 0)
         build_asbd(&inst->outputFormat, inst->sampleRate, g_descriptor->num_outputs);
+    for (uint32_t k = 0; k < aux_count(); k++)
+        build_asbd(&inst->auxFormat[k], inst->sampleRate, g_descriptor->aux_out_channels[k]);
+    inst->renderedOnce = false;
     if (g_descriptor->num_inputs > 0)
         build_asbd(&inst->inputFormat, inst->sampleRate, g_descriptor->num_inputs);
     if (g_descriptor->sidechain_in_channels > 0)
@@ -525,12 +545,13 @@ static OSStatus au_v2_initialize(void *self_) {
     // buffer and get clobbered mid-block. Stage it past BOTH directions,
     // at [base, base + scCh), and size the allocation to match.
     uint32_t base = numIn > numOut ? numIn : numOut;
-    uint32_t numBuf = base + g_descriptor->sidechain_in_channels;
+    uint32_t numBuf = base + g_descriptor->sidechain_in_channels + aux_total_channels();
     for (uint32_t c = 0; c < numBuf && c < 32; c++) {
         free(inst->outputBuffers[c]);
         inst->outputBuffers[c] = (float *)calloc(inst->maxFramesPerSlice, sizeof(float));
     }
     inst->outputBufferSize = inst->maxFramesPerSlice;
+    inst->renderedOnce = false;
 
     inst->initialized = true;
     return noErr;
@@ -576,6 +597,10 @@ static OSStatus au_v2_get_property_info(void *self_, AudioUnitPropertyID prop,
             size = sizeof(AudioStreamBasicDescription); writable = true; break;
         case kAudioUnitProperty_ElementCount:
             size = sizeof(UInt32); break;
+        case kAudioUnitProperty_ElementName:
+            if (scope != kAudioUnitScope_Output || elem == 0 || elem > aux_count())
+                return kAudioUnitErr_InvalidProperty;
+            size = sizeof(CFStringRef); break;
         case kAudioUnitProperty_SampleRate:
             size = sizeof(Float64); writable = true; break;
         case kAudioUnitProperty_MaximumFramesPerSlice:
@@ -735,7 +760,13 @@ static OSStatus au_v2_get_property(void *self_, AudioUnitPropertyID prop,
             if (scope == kAudioUnitScope_Output) {
                 if (g_descriptor->num_outputs == 0)
                     return kAudioUnitErr_InvalidElement;
-                *asbd = inst->outputFormat;
+                if (elem == 0) {
+                    *asbd = inst->outputFormat;
+                } else if (elem <= aux_count()) {
+                    *asbd = inst->auxFormat[elem - 1];
+                } else {
+                    return kAudioUnitErr_InvalidElement;
+                }
             } else if (scope == kAudioUnitScope_Input) {
                 if (g_descriptor->num_inputs == 0)
                     return kAudioUnitErr_InvalidElement;
@@ -755,6 +786,17 @@ static OSStatus au_v2_get_property(void *self_, AudioUnitPropertyID prop,
             return noErr;
         }
 
+        case kAudioUnitProperty_ElementName: {
+            if (scope != kAudioUnitScope_Output || elem == 0 || elem > aux_count())
+                return kAudioUnitErr_InvalidProperty;
+            if (*ioSize < sizeof(CFStringRef)) return kAudioUnitErr_InvalidPropertyValue;
+            const char *nm = g_descriptor->aux_out_names ? g_descriptor->aux_out_names[elem - 1] : "Out";
+            // Ownership passes to the caller (Copy rule), as hosts expect.
+            *(CFStringRef *)outData = CFStringCreateWithCString(NULL, nm, kCFStringEncodingUTF8);
+            *ioSize = sizeof(CFStringRef);
+            return noErr;
+        }
+
         case kAudioUnitProperty_ElementCount: {
             UInt32 *count = (UInt32 *)outData;
             if (scope == kAudioUnitScope_Input)
@@ -763,7 +805,7 @@ static OSStatus au_v2_get_property(void *self_, AudioUnitPropertyID prop,
                 *count = (g_descriptor->num_inputs > 0)
                     ? (g_descriptor->sidechain_in_channels > 0 ? 2 : 1) : 0;
             else if (scope == kAudioUnitScope_Output)
-                *count = (g_descriptor->num_outputs > 0) ? 1 : 0;
+                *count = (g_descriptor->num_outputs > 0) ? 1 + aux_count() : 0;
             else if (scope == kAudioUnitScope_Global)
                 *count = 1;
             else return kAudioUnitErr_InvalidScope;
@@ -1271,6 +1313,14 @@ static OSStatus au_v2_set_property(void *self_, AudioUnitPropertyID prop,
             if (scope == kAudioUnitScope_Output) {
                 if (g_descriptor->num_outputs == 0)
                     return kAudioUnitErr_InvalidElement;
+                if (elem > 0) {
+                    // Auxiliary elements are fixed at their declared width.
+                    if (elem > aux_count()) return kAudioUnitErr_InvalidElement;
+                    if (asbd->mChannelsPerFrame != g_descriptor->aux_out_channels[elem - 1])
+                        return kAudioUnitErr_FormatNotSupported;
+                    inst->auxFormat[elem - 1] = *asbd;
+                    return noErr;
+                }
                 if (!channel_count_supported(asbd->mChannelsPerFrame, scope))
                     return kAudioUnitErr_FormatNotSupported;
                 inst->outputFormat = *asbd;
@@ -1301,6 +1351,8 @@ static OSStatus au_v2_set_property(void *self_, AudioUnitPropertyID prop,
         case kAudioUnitProperty_SampleRate: {
             inst->sampleRate = *(const Float64 *)inData;
             inst->outputFormat.mSampleRate = inst->sampleRate;
+            for (uint32_t k = 0; k < aux_count(); k++)
+                inst->auxFormat[k].mSampleRate = inst->sampleRate;
             inst->inputFormat.mSampleRate = inst->sampleRate;
             inst->sidechainFormat.mSampleRate = inst->sampleRate;
             return noErr;
@@ -1699,7 +1751,7 @@ static void au_v2_fire_render_notifies(TruceAUv2 *inst,
                                        const AudioTimeStamp *ts, UInt32 bus,
                                        UInt32 frames, AudioBufferList *ioData);
 
-static OSStatus au_v2_render(void *self_,
+static OSStatus au_v2_render_main(void *self_,
                               AudioUnitRenderActionFlags *ioFlags,
                               const AudioTimeStamp *inTimeStamp,
                               UInt32 inBusNumber,
@@ -1840,6 +1892,12 @@ static OSStatus au_v2_render(void *self_,
         inPtrs[numIn + c] = (const float *)inst->outputBuffers[base + c];
     for (uint32_t c = 0; c < numOut && c < 32; c++)
         outPtrs[c] = inst->outputBuffers[c];
+    // Auxiliary output channels follow the main ones in the flat array the
+    // plugin sees, staged past the main and sidechain regions.
+    uint32_t auxBase = base + scCh;
+    uint32_t auxTot = aux_total_channels();
+    for (uint32_t c = 0; c < auxTot && numOut + c < 32 && auxBase + c < 32; c++)
+        outPtrs[numOut + c] = inst->outputBuffers[auxBase + c];
 
 
     AuTransportSnapshot transport;
@@ -1866,7 +1924,7 @@ static OSStatus au_v2_render(void *self_,
      * cb_process as EventBody::ParamChange rows, matching VST3 / AU v3
      * and driving the editor's automation follow. */
     g_callbacks->process(inst->rustCtx, inPtrs, outPtrs,
-                         numIn + scCh, numOut, inFrameCount,
+                         numIn + scCh, numOut + auxTot, inFrameCount,
                          inst->midiBuffer, inst->midiCount,
                          NULL, 0,
                          inst->paramEvents, inst->paramEventCount,
@@ -1977,6 +2035,71 @@ static OSStatus au_v2_render(void *self_,
     au_v2_fire_render_notifies(inst, kAudioUnitRenderAction_PostRender,
                                ioFlags, inTimeStamp, inBusNumber, inFrameCount, ioData);
 
+    return noErr;
+}
+
+// Dispatch per output element. The plugin runs once per block; every element
+// pulled for the same sample time copies its channels from that block (hosts
+// pull elements in any order). Without auxiliary elements this is the
+// single-element render, unchanged.
+static OSStatus au_v2_render(void *self_,
+                              AudioUnitRenderActionFlags *ioFlags,
+                              const AudioTimeStamp *inTimeStamp,
+                              UInt32 inBusNumber,
+                              UInt32 inFrameCount,
+                              AudioBufferList *ioData) {
+    TruceAUv2 *inst = (TruceAUv2 *)self_;
+    uint32_t nAux = aux_count();
+    if (nAux == 0)
+        return au_v2_render_main(self_, ioFlags, inTimeStamp, inBusNumber, inFrameCount, ioData);
+    if (inBusNumber > nAux) return kAudioUnitErr_InvalidElement;
+    if (!inst->initialized) return kAudioUnitErr_Uninitialized;
+    if (inFrameCount > inst->maxFramesPerSlice) return kAudioUnitErr_TooManyFramesToProcess;
+
+    Boolean timeValid = inTimeStamp && (inTimeStamp->mFlags & kAudioTimeStampSampleTimeValid);
+    Boolean fresh = !inst->renderedOnce || !timeValid
+        || inTimeStamp->mSampleTime != inst->lastRenderSampleTime;
+    if (inBusNumber == 0 && fresh) {
+        OSStatus e = au_v2_render_main(self_, ioFlags, inTimeStamp, 0, inFrameCount, ioData);
+        inst->lastRenderSampleTime = timeValid ? inTimeStamp->mSampleTime : -1.0;
+        inst->renderedOnce = true;
+        return e;
+    }
+    if (fresh) {
+        // An auxiliary element was pulled first: run the block into the
+        // internal buffers (NULL mData makes render_main point at them).
+        uint32_t numOut = inst->outputFormat.mChannelsPerFrame;
+        struct { UInt32 n; AudioBuffer b[32]; } abl;
+        abl.n = numOut > 32 ? 32 : numOut;
+        for (uint32_t c = 0; c < abl.n; c++) {
+            abl.b[c].mNumberChannels = 1;
+            abl.b[c].mDataByteSize = inFrameCount * sizeof(float);
+            abl.b[c].mData = NULL;
+        }
+        AudioUnitRenderActionFlags f = 0;
+        OSStatus e = au_v2_render_main(self_, &f, inTimeStamp, 0, inFrameCount, (AudioBufferList *)&abl);
+        if (e != noErr) return e;
+        inst->lastRenderSampleTime = timeValid ? inTimeStamp->mSampleTime : -1.0;
+        inst->renderedOnce = true;
+    }
+    uint32_t numIn = g_descriptor->num_inputs > 0 ? inst->inputFormat.mChannelsPerFrame : 0;
+    uint32_t numOut = inst->outputFormat.mChannelsPerFrame;
+    uint32_t base = numIn > numOut ? numIn : numOut;
+    uint32_t first, count;
+    if (inBusNumber == 0) {
+        first = 0; count = numOut;
+    } else {
+        first = base + g_descriptor->sidechain_in_channels + aux_offset(inBusNumber - 1);
+        count = g_descriptor->aux_out_channels[inBusNumber - 1];
+    }
+    if (ioFlags) *ioFlags &= ~kAudioUnitRenderAction_OutputIsSilence;
+    for (uint32_t c = 0; c < count && c < ioData->mNumberBuffers && first + c < 32; c++) {
+        if (ioData->mBuffers[c].mData && ioData->mBuffers[c].mData != inst->outputBuffers[first + c])
+            memcpy(ioData->mBuffers[c].mData, inst->outputBuffers[first + c], inFrameCount * sizeof(float));
+        else
+            ioData->mBuffers[c].mData = inst->outputBuffers[first + c];
+        ioData->mBuffers[c].mDataByteSize = inFrameCount * sizeof(float);
+    }
     return noErr;
 }
 
