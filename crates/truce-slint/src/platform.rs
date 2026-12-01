@@ -7,11 +7,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use copypasta::ClipboardProvider;
+#[cfg(not(target_os = "ios"))]
+use slint::platform::Clipboard;
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
-use slint::platform::{Clipboard, Platform, PlatformError};
+use slint::platform::{Platform, PlatformError};
 
 // Baseview parent-window bridge + wgpu surface constructor are
 // desktop-only (iOS doesn't have baseview and creates its own
@@ -43,29 +44,57 @@ thread_local! {
 /// sits well inside a 60fps budget.
 const EDITOR_REPAINT_BUFFER: RepaintBufferType = RepaintBufferType::NewBuffer;
 
-#[derive(Default)]
-struct TrucePlatform {
-    /// System clipboard handle, created on first use and kept for the
-    /// platform's lifetime. On X11 there is no clipboard buffer to copy
-    /// into: the copying client *owns* the selection and serves every later
-    /// paste request itself, from copypasta's background thread. Dropping
-    /// the context right after `set_contents` gives the selection up at
-    /// once, so copied text vanished before anything, this editor
-    /// included, could paste it.
-    clipboard: RefCell<Option<copypasta::ClipboardContext>>,
-}
+struct TrucePlatform;
 
-impl TrucePlatform {
-    fn with_clipboard<R>(
-        &self,
-        f: impl FnOnce(&mut copypasta::ClipboardContext) -> Option<R>,
-    ) -> Option<R> {
-        let mut slot = self.clipboard.borrow_mut();
+/// The system clipboard behind Slint's copy and paste.
+///
+/// One context for the whole process, not one per editor. On X11 nothing
+/// is copied anywhere: the copying client *owns* the selection and serves
+/// every later paste itself, from copypasta's helper thread, until it lets
+/// go. The Slint platform is thread-local, and baseview runs each X11
+/// editor on its own thread, so a context held there was dropped - and the
+/// copied text with it - when the editor closed. Held here, the selection
+/// survives the editor; the helper thread lives until the host exits.
+/// macOS and Windows hand the text to the system, so for them the
+/// context's lifetime doesn't matter.
+#[cfg(not(target_os = "ios"))]
+mod clipboard {
+    use std::sync::{Mutex, PoisonError};
+
+    use copypasta::{ClipboardContext, ClipboardProvider};
+
+    static CONTEXT: Mutex<Option<ClipboardContext>> = Mutex::new(None);
+
+    type CopypastaResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Run `f` on the context, creating it on first use. A failure is
+    /// logged at debug level and gives `None`: copy and paste fail
+    /// quietly, but "paste does nothing" stays diagnosable.
+    fn with<R>(op: &str, f: impl FnOnce(&mut ClipboardContext) -> CopypastaResult<R>) -> Option<R> {
+        let mut slot = CONTEXT.lock().unwrap_or_else(PoisonError::into_inner);
         if slot.is_none() {
             // Creation can fail (no display); retry on the next call.
-            *slot = copypasta::ClipboardContext::new().ok();
+            match ClipboardContext::new() {
+                Ok(context) => *slot = Some(context),
+                Err(e) => {
+                    log::debug!("clipboard unavailable for {op}: {e}");
+                    return None;
+                }
+            }
         }
         f(slot.as_mut()?)
+            .map_err(|e| log::debug!("clipboard {op} failed: {e}"))
+            .ok()
+    }
+
+    pub(super) fn set(text: &str) {
+        with("copy", |context| context.set_contents(text.to_owned()));
+    }
+
+    /// On X11 this blocks the editor thread for up to 3 s (copypasta's
+    /// fixed timeout) when the selection's owner doesn't answer.
+    pub(super) fn get() -> Option<String> {
+        with("paste", ClipboardProvider::get_contents)
     }
 }
 
@@ -78,20 +107,20 @@ impl Platform for TrucePlatform {
         Ok(window.unwrap_or_else(|| MinimalSoftwareWindow::new(EDITOR_REPAINT_BUFFER)))
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
-        if !matches!(clipboard, Clipboard::DefaultClipboard) {
-            return;
+        if matches!(clipboard, Clipboard::DefaultClipboard) {
+            clipboard::set(text);
         }
-
-        self.with_clipboard(|context| context.set_contents(text.to_owned()).ok());
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn clipboard_text(&self, clipboard: Clipboard) -> Option<String> {
-        if !matches!(clipboard, Clipboard::DefaultClipboard) {
-            return None;
+        if matches!(clipboard, Clipboard::DefaultClipboard) {
+            clipboard::get()
+        } else {
+            None
         }
-
-        self.with_clipboard(|context| context.get_contents().ok())
     }
 }
 
@@ -126,7 +155,7 @@ pub fn ensure_platform() {
         if state.get().is_some() {
             return;
         }
-        if let Ok(()) = slint::platform::set_platform(Box::new(TrucePlatform::default())) {
+        if let Ok(()) = slint::platform::set_platform(Box::new(TrucePlatform)) {
             state.set(Some(Ok(())));
         } else {
             state.set(Some(Err(())));
