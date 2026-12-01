@@ -4043,7 +4043,6 @@ dependencies = [
  "truce-gui",
  "truce-gui-types",
  "truce-loader",
- "truce-oversample",
  "truce-params",
  "truce-simd",
  "truce-standalone",
@@ -4758,10 +4757,6 @@ dependencies = [
  "truce-loader",
  "truce-params",
 ]
-
-[[package]]
-name = "truce-oversample"
-version = "7.0.2"
 
 [[package]]
 name = "truce-params"
