@@ -87,6 +87,14 @@ jobs:
       - name: test
         run: cargo test --workspace -- --skip gui_screenshot
 
+      # truce-sample-loader's `symphonia` feature (AIFF, FLAC, MP3, AAC) is
+      # off by default, so nothing above compiles it. Pure Rust, so one
+      # platform covers it.
+      - name: sample-loader with symphonia
+        run: |
+          cargo clippy -p truce-sample-loader --all-targets --features symphonia -- -D warnings
+          cargo test -p truce-sample-loader --features symphonia
+
       # Screenshot tests render through truce-gui, whose backend is
       # feature-selected (`cpu` default / `gpu` opt-in). A single
       # `cargo test --workspace` unifies features across the graph, so

@@ -1,30 +1,29 @@
 # truce-sample-loader
 
-`decode_file` and `resample` decode and resample audio files for
-truce plugins. Both functions run off the audio thread.
+`decode_file` and `resample_linear` decode and resample audio files for
+truce plugins, off the audio thread.
 
-`decode_file` reads a WAV file into an in-memory `DecodedAudio`
-structure: per-channel `f32` samples, deinterleaved, plus the file's
-native sample rate. `hound` provides WAV support by default. Enable
-the `symphonia` feature for more formats: AIFF, FLAC, MP3, and AAC in
-MP4.
+`decode_file` reads a file into a `DecodedAudio`: per-channel `f32`
+samples, deinterleaved, plus the file's native sample rate. `hound`
+provides WAV support by default. Enable the `symphonia` feature for
+AIFF, FLAC, MP3, and AAC in MP4.
 
-`resample` is a separate step from `decode_file`. This design lets
-the caller control when resampling happens, and whether it happens
-at all. It also lets the crate's own tests run without a host sample
-rate.
+`resample_linear` is a separate step, so the caller controls when
+resampling happens, and whether it happens at all. It interpolates
+linearly with no anti-aliasing filter: fine for upsampling, but
+downsampling folds content above the new Nyquist back into the band.
+Use a proper resampler where that matters. It refuses a zero or
+non-finite rate (a WAV header can declare 0 Hz) rather than divide by it.
 
-CAUTION: Do not call `decode_file` or `resample` from `process()`.
-Both functions allocate memory and perform I/O, so neither function
-is real-time safe.
-
-Call `decode_file` and `resample` from a background thread, for
-example a truce `BackgroundTask::run`. See
-`examples/truce-example-ir-loader` for the full pattern: decode and
-resample off the audio thread, then swap in the result with a
-lock-free operation.
+Neither function is real-time safe: both allocate, and decoding blocks
+on disk I/O. Call them from a thread of your plugin's own, not from
+`process()` and not from truce's shared `BackgroundTask` pool - a pool
+handler blocked on a disk read stalls background work for every truce
+instance in the host. `examples/truce-example-ir-loader` shows the
+pattern: a loader thread decodes the latest requested file, and the
+audio thread swaps the result in lock-free.
 
 ```rust,ignore
 let decoded = truce_sample_loader::decode_file(path)?;
-let resampled = truce_sample_loader::resample(decoded, host_sample_rate);
+let resampled = truce_sample_loader::resample_linear(decoded, host_sample_rate)?;
 ```
