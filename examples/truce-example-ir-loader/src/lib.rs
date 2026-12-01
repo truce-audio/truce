@@ -165,6 +165,9 @@ pub enum LoadError {
     UnsupportedFormat,
     Corrupt,
     SampleRate,
+    /// A failure `truce-sample-loader` added after this example was
+    /// written (`DecodeError` is `#[non_exhaustive]`).
+    Other,
 }
 
 impl LoadError {
@@ -174,6 +177,7 @@ impl LoadError {
             LoadError::UnsupportedFormat => "Unsupported audio format",
             LoadError::Corrupt => "Corrupt or malformed audio file",
             LoadError::SampleRate => "Sample rate can't be converted",
+            LoadError::Other => "The file couldn't be loaded",
         }
     }
 }
@@ -184,13 +188,18 @@ impl From<&truce_sample_loader::DecodeError> for LoadError {
             truce_sample_loader::DecodeError::Io(_) => LoadError::Io,
             truce_sample_loader::DecodeError::UnsupportedFormat(_) => LoadError::UnsupportedFormat,
             truce_sample_loader::DecodeError::Corrupt(_) => LoadError::Corrupt,
+            _ => LoadError::Other,
         }
     }
 }
 
 /// Decode `path` and resample it to `sample_rate`. Blocks on disk and
-/// allocates: loader thread and `reset` only.
+/// allocates: loader thread and `reset` only. An empty path is no IR:
+/// loading it unloads the current one.
 fn load(path: &str, sample_rate: f64) -> Result<Vec<Arc<[f32]>>, LoadError> {
+    if path.is_empty() {
+        return Ok(Vec::new());
+    }
     let decoded =
         truce_sample_loader::decode_file(Path::new(path)).map_err(|e| LoadError::from(&e))?;
     truce_sample_loader::resample_linear(decoded, sample_rate)
@@ -261,7 +270,9 @@ fn run_loader(shared: &LoaderShared, path: &RwLock<String>) {
         let sample_rate = shared.wanted_rate.load();
         let path = path.read().map(|p| p.clone()).unwrap_or_default();
         let result = load(&path, sample_rate);
-        shared.done.store(generation, Ordering::Release);
+        // `fetch_max`: `reset` may have marked a newer generation done
+        // while this one decoded, and `done` mustn't move back to it.
+        shared.done.fetch_max(generation, Ordering::AcqRel);
 
         // Superseded while decoding: drop it here, off the audio thread,
         // and move on to the newer request.
@@ -339,6 +350,18 @@ impl IrLoaderDspState {
         shared.wanted.store(self.generation, Ordering::Release);
         self.generation
     }
+
+    /// Claim a generation that the caller loads itself (`reset`). It's
+    /// marked done before it's published, so the loader never sees it
+    /// outstanding and decodes the same file a second time - and its
+    /// claim still makes any result in flight stale.
+    fn claim_for_sync_load(&mut self, shared: &LoaderShared, sample_rate: f64) -> u64 {
+        self.generation += 1;
+        shared.done.fetch_max(self.generation, Ordering::AcqRel);
+        shared.wanted_rate.store(sample_rate);
+        shared.wanted.store(self.generation, Ordering::Release);
+        self.generation
+    }
 }
 
 impl PluginLogic for IrLoader {
@@ -363,24 +386,20 @@ impl PluginLogic for IrLoader {
         }
         // The new generation makes any result in flight stale; drop one
         // already delivered here, where freeing it is fine.
-        let generation = state.request(shared, config.sample_rate);
+        let generation = state.claim_for_sync_load(shared, config.sample_rate);
         while shared.ready.pop().is_some() {}
         state.path_hash = hash;
         state.sample_rate = config.sample_rate;
 
-        let error = if path.is_empty() {
-            None
-        } else {
-            match load(&path, config.sample_rate) {
-                Ok(ir) => {
-                    state.ir = ir;
-                    None
-                }
-                Err(e) => Some(e),
+        // An empty path loads as no IR, unloading the current one.
+        let error = match load(&path, config.sample_rate) {
+            Ok(ir) => {
+                state.ir = ir;
+                None
             }
+            Err(e) => Some(e),
         };
         shared.status.store(Status { generation, error });
-        shared.done.store(generation, Ordering::Release);
     }
 
     fn process(
@@ -409,11 +428,10 @@ impl PluginLogic for IrLoader {
             state.wake_loader();
         }
 
-        // A new path: request it. `try_read` never blocks; a busy lock
-        // just retries next block.
+        // A new path - or none, which unloads the IR: request it.
+        // `try_read` never blocks; a busy lock just retries next block.
         if !params.bypass.value()
             && let Ok(path) = params.ir_file_path.0.try_read()
-            && !path.is_empty()
         {
             let hash = path_hash(&path);
             drop(path);
@@ -809,6 +827,45 @@ mod tests {
         IrLoader::reset(&mut state, &params, &AudioConfig::new(RATE, 64));
         assert_eq!(state.ir.first().map(|ch| ch.len()), Some(4_800));
         assert!(!params.loader.loading());
+    }
+
+    /// Clearing the path - from the editor or a restored session with no
+    /// IR - unloads the IR, through `process` and through `reset`.
+    #[test]
+    fn clearing_the_path_unloads_the_ir() {
+        let mut rig = Rig::new();
+        rig.params.ir_file_path.set(&fixture_path());
+        rig.settle();
+        assert_eq!(rig.ir_len(), Some(4_800));
+        rig.params.ir_file_path.set("");
+        rig.settle();
+        assert_eq!(rig.ir_len(), None);
+
+        let params = IrLoaderParams::new();
+        params.ir_file_path.set(&fixture_path());
+        let mut state = IrLoader::init(&params, &InitContext::new(None));
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(RATE, 64));
+        assert_eq!(state.ir.len(), 1);
+        params.ir_file_path.set("");
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(RATE, 64));
+        assert_eq!(state.ir.len(), 0);
+    }
+
+    /// `reset` loads its generation itself, so the loader must never see
+    /// it outstanding - or it decodes the file a second time and hands
+    /// over a duplicate IR.
+    #[test]
+    fn a_sync_load_is_never_outstanding() {
+        let params = IrLoaderParams::new();
+        let mut state = IrLoaderDspState::default();
+        let shared = &params.loader;
+        state.claim_for_sync_load(shared, RATE);
+        assert!(!shared.loading());
+        // A request still is, until the loader handles it.
+        state.request(shared, RATE);
+        assert!(shared.loading());
+        state.claim_for_sync_load(shared, RATE);
+        assert!(!shared.loading());
     }
 
     /// The IR is resampled to the host's rate: the 48 kHz fixture's
