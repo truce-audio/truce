@@ -78,8 +78,8 @@ pub(crate) use util::read_workspace_version;
 // the LV2 TTL renderer - which runs on every host, so this is
 // unconditional.
 pub(crate) use util::plugin_version;
-// Bundle `Info.plist` version keys, used by every macOS bundle writer.
-#[cfg(target_os = "macos")]
+// Bundle `Info.plist` version keys, used by every macOS bundle writer and
+// by `bundle_plist`, whose builders are tested on every host.
 pub(crate) use util::plist_version_keys;
 
 // `release_lib_for_target` resolves a per-triple build output path; it

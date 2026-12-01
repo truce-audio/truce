@@ -22,7 +22,8 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::commands::install::presets::{authored_presets_dir, resolved_name};
+use crate::commands::install::presets::authored_presets_dir;
+use crate::commands::package::PkgFormat;
 use crate::preset_codec::{PresetFormat, aupreset_xml, decode, fourcc_int, vstpreset_bytes};
 use crate::util::fs_ctx;
 use crate::{Config, PluginDef, Res, load_config, project_root};
@@ -825,8 +826,8 @@ fn host_preset_files(ctx: &PluginCtx<'_>) -> Result<Vec<PathBuf>, crate::CargoTr
     // Plugin-scoped host locations, per display name the host
     // groups under (VST3 + AU share the macOS tree).
     let mut names: Vec<String> = vec![
-        safe_filename(resolved_name(ctx.p.vst3_name.as_deref(), &ctx.p.name)),
-        safe_filename(resolved_name(ctx.p.au_name.as_deref(), &ctx.p.name)),
+        safe_filename(ctx.p.display_name(PkgFormat::Vst3)),
+        safe_filename(ctx.p.display_name(PkgFormat::Au2)),
     ];
     names.dedup();
 

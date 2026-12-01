@@ -177,6 +177,10 @@ au_tag = "Effects"
 aax_category = "Effect"
 vst3_subcategory = "Spatial"
 au3_name = "Truce Widen (AUv3)"
+# Per-format names, so an example exercises them: hosts list the AU v2
+# and VST3 under these, while the bundles keep `name`'s file names.
+au_name = "Truce Stereo Widen"
+vst3_name = "Truce Stereo Widen"
 windows_icon = "static/truce-minimal.ico"
 macos_icon = "static/truce-minimal.icns"
 ios_icon_set = "static/truce-minimal.appiconset"

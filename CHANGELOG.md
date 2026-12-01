@@ -5,6 +5,7 @@ Notable changes per release.
 ## 7.0.3
 
 - New crate `truce-sample-loader` decodes audio files (WAV; AIFF, FLAC, MP3 and AAC with its `symphonia` feature) and resamples them, for loading samples off the audio thread (#231). The `truce-example-ir-loader` example loads an impulse response on a thread of its own and swaps it into `process()` lock-free.
+- CLI: macOS CLAP, VST3, VST2, AU v2 and AAX bundles name the plug-in in their `Info.plist` by its `clap_name`, `vst3_name`, `vst2_name`, `au_name` or `aax_name`, as their binaries already did, and escape it (#263). An AU v2 with `au_name` set lists under that name once reinstalled; at an unchanged version, macOS keeps showing the old one until `cargo truce reset-au` restarts its AU registrar.
 
 ## 7.0.2
 

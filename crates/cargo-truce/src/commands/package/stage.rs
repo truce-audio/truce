@@ -255,28 +255,11 @@ fn stage_clap_macos(
     let exec_name = p.file_stem();
     fs::copy(&dylib, macos_dir.join(&exec_name))?;
 
-    let version = crate::plugin_version(p, root)?;
-    let version_keys = crate::plist_version_keys(&version);
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key>
-    <string>{exec_name}</string>
-    <key>CFBundleIdentifier</key>
-    <string>{vendor_id}.{bundle_id}</string>
-    <key>CFBundleName</key>
-    <string>{display_name}</string>
-    <key>CFBundlePackageType</key>
-    <string>BNDL</string>
-{version_keys}
-</dict>
-</plist>"#,
-        display_name = xml_escape(&p.name),
-        bundle_id = p.bundle_id,
-        vendor_id = xml_escape(&config.vendor.id),
-        exec_name = xml_escape(&exec_name),
+    let plist = crate::bundle_plist::info_plist(
+        p,
+        config,
+        &crate::plugin_version(p, root)?,
+        crate::bundle_plist::Bundle::Clap,
     );
     fs::write(bundle.join("Contents/Info.plist"), &plist)?;
     // Presets are part of the bundle's sealed Resources - emit before
@@ -371,7 +354,12 @@ fn stage_vst3_macos(root: &Path, p: &PluginDef, config: &Config, bundle: &Path) 
     let exec_name = p.file_stem();
     fs::copy(&dylib, macos_dir.join(&exec_name))?;
 
-    let plist = crate::bundle_plist::vst3_info_plist(p, config, &crate::plugin_version(p, root)?);
+    let plist = crate::bundle_plist::info_plist(
+        p,
+        config,
+        &crate::plugin_version(p, root)?,
+        crate::bundle_plist::Bundle::Vst3,
+    );
     fs::write(bundle.join("Contents/Info.plist"), &plist)?;
     codesign_bundle(
         bundle.to_str().unwrap(),
@@ -484,28 +472,11 @@ pub(crate) fn stage_vst2(
         let exec_name = p.file_stem();
         fs::copy(&dylib, macos_dir.join(&exec_name))?;
 
-        let version = crate::plugin_version(p, root)?;
-        let version_keys = crate::plist_version_keys(&version);
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key>
-    <string>{exec_name}</string>
-    <key>CFBundleIdentifier</key>
-    <string>{vendor_id}.{bundle_id}.vst2</string>
-    <key>CFBundleName</key>
-    <string>{display_name}</string>
-    <key>CFBundlePackageType</key>
-    <string>BNDL</string>
-{version_keys}
-</dict>
-</plist>"#,
-            display_name = xml_escape(&p.name),
-            bundle_id = p.bundle_id,
-            vendor_id = xml_escape(&config.vendor.id),
-            exec_name = xml_escape(&exec_name),
+        let plist = crate::bundle_plist::info_plist(
+            p,
+            config,
+            &crate::plugin_version(p, root)?,
+            crate::bundle_plist::Bundle::Vst2,
         );
         fs::write(bundle.join("Contents/Info.plist"), &plist)?;
         fs::write(bundle.join("Contents/PkgInfo"), "BNDL????")?;
@@ -533,7 +504,12 @@ pub(crate) fn stage_au2(root: &Path, p: &PluginDef, config: &Config, staging: &P
     let exec_name = p.file_stem();
     fs::copy(&dylib, macos_dir.join(&exec_name))?;
 
-    let plist = crate::bundle_plist::au2_info_plist(p, config, &crate::plugin_version(p, root)?);
+    let plist = crate::bundle_plist::info_plist(
+        p,
+        config,
+        &crate::plugin_version(p, root)?,
+        crate::bundle_plist::Bundle::Au2,
+    );
     fs::write(bundle.join("Contents/Info.plist"), &plist)?;
     // The shim's kAudioUnitProperty_FactoryPresets handler enumerates
     // these from the sealed bundle - emit before codesign.

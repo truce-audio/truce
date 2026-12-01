@@ -330,6 +330,29 @@ impl PluginDef {
     pub(crate) fn file_stem(&self) -> String {
         truce_utils::safe_filename(&self.name)
     }
+
+    /// The name a host shows for this plugin in `format`: its
+    /// `<format>_name` override (`clap_name`, `vst3_name`, `vst2_name`,
+    /// `au_name`, `au3_name`, `aax_name`), else `name`. An empty override
+    /// counts as unset. Matches what each wrapper registers at runtime
+    /// (`truce_core::info::resolve_name_override`), so bundle metadata and
+    /// preset folders agree with the loaded plugin.
+    pub(crate) fn display_name(&self, format: crate::commands::package::PkgFormat) -> &str {
+        use crate::commands::package::PkgFormat;
+        let name_override = match format {
+            PkgFormat::Clap => &self.clap_name,
+            PkgFormat::Vst3 => &self.vst3_name,
+            PkgFormat::Vst2 => &self.vst2_name,
+            PkgFormat::Au2 => &self.au_name,
+            PkgFormat::Au3 => &self.au3_name,
+            PkgFormat::Aax => &self.aax_name,
+            PkgFormat::Standalone | PkgFormat::External(_) => &None,
+        };
+        match name_override.as_deref() {
+            Some(n) if !n.is_empty() => n,
+            _ => &self.name,
+        }
+    }
     /// Name of the AU v3 containing `.app`. AU v3 app mode *is* the
     /// plugin's standalone host with the appex embedded, so the bundle
     /// is the same `{name}.app` the standalone produces - no separate

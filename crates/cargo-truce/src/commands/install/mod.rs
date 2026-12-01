@@ -562,27 +562,11 @@ pub(crate) fn install_clap(
         let contents = bundle.join("Contents");
         let macos_dir = contents.join("MacOS");
         let exec_name = p.file_stem();
-        let version = crate::plugin_version(p, root)?;
-        let version_keys = crate::plist_version_keys(&version);
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key>
-    <string>{exec_name}</string>
-    <key>CFBundleIdentifier</key>
-    <string>{vendor_id}.{bundle_id}</string>
-    <key>CFBundleName</key>
-    <string>{display_name}</string>
-    <key>CFBundlePackageType</key>
-    <string>BNDL</string>
-{version_keys}
-</dict>
-</plist>"#,
-            display_name = p.name,
-            bundle_id = p.bundle_id,
-            vendor_id = config.vendor.id,
+        let plist = crate::bundle_plist::info_plist(
+            p,
+            config,
+            &crate::plugin_version(p, root)?,
+            crate::bundle_plist::Bundle::Clap,
         );
         let plist_tmp = tmp_manifests()
             .join(format!("{}_clap.plist", p.bundle_id))
@@ -677,8 +661,12 @@ fn install_vst3(
         let contents = bundle.join("Contents");
         let macos_dir = contents.join("MacOS");
         let exec_name = p.file_stem();
-        let plist =
-            crate::bundle_plist::vst3_info_plist(p, config, &crate::plugin_version(p, root)?);
+        let plist = crate::bundle_plist::info_plist(
+            p,
+            config,
+            &crate::plugin_version(p, root)?,
+            crate::bundle_plist::Bundle::Vst3,
+        );
         let plist_tmp = tmp_manifests()
             .join(format!("{}_vst3.plist", p.bundle_id))
             .to_string_lossy()
@@ -749,27 +737,11 @@ fn install_vst2(root: &Path, p: &PluginDef, config: &Config, scope: InstallScope
         let bundle = vst_dir.join(format!("{}.vst", p.file_stem()));
         let macos_dir = bundle.join("Contents/MacOS");
         let exec_name = p.file_stem();
-        let version = crate::plugin_version(p, root)?;
-        let version_keys = crate::plist_version_keys(&version);
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleExecutable</key>
-    <string>{exec_name}</string>
-    <key>CFBundleIdentifier</key>
-    <string>{vendor_id}.{bundle_id}.vst2</string>
-    <key>CFBundleName</key>
-    <string>{display_name}</string>
-    <key>CFBundlePackageType</key>
-    <string>BNDL</string>
-{version_keys}
-</dict>
-</plist>"#,
-            display_name = p.name,
-            bundle_id = p.bundle_id,
-            vendor_id = config.vendor.id,
+        let plist = crate::bundle_plist::info_plist(
+            p,
+            config,
+            &crate::plugin_version(p, root)?,
+            crate::bundle_plist::Bundle::Vst2,
         );
         let plist_tmp = tmp_manifests()
             .join(format!("{}_vst2.plist", p.bundle_id))
@@ -945,7 +917,12 @@ fn install_au(
         fs_ctx::copy(&dylib, macos_dir.join(&exec_name))?;
     }
 
-    let plist = crate::bundle_plist::au2_info_plist(p, config, &crate::plugin_version(p, root)?);
+    let plist = crate::bundle_plist::info_plist(
+        p,
+        config,
+        &crate::plugin_version(p, root)?,
+        crate::bundle_plist::Bundle::Au2,
+    );
     let plist_tmp = tmp_manifests()
         .join(format!("{}_au.plist", p.bundle_id))
         .to_string_lossy()

@@ -27,6 +27,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::commands::package::PkgFormat;
 use crate::install_scope::InstallScope;
 use crate::util::fs_ctx;
 use crate::{Config, PluginDef, Res};
@@ -338,10 +339,8 @@ pub(crate) fn vst3_preset_payload(
     p: &PluginDef,
     config: &Config,
 ) -> Vec<(PathBuf, Vec<u8>)> {
-    let dir = PathBuf::from(safe_filename(&config.vendor.name)).join(safe_filename(resolved_name(
-        p.vst3_name.as_deref(),
-        &p.name,
-    )));
+    let dir = PathBuf::from(safe_filename(&config.vendor.name))
+        .join(safe_filename(p.display_name(PkgFormat::Vst3)));
     let cid = state::vst3_cid(&truce_build::plugin_id(&config.vendor.id, &p.bundle_id));
     fp.presets
         .iter()
@@ -365,10 +364,7 @@ pub(crate) fn emit_vst3_presets(
     };
     let dest_root = presets_root
         .join(safe_filename(&config.vendor.name))
-        .join(safe_filename(resolved_name(
-            p.vst3_name.as_deref(),
-            &p.name,
-        )));
+        .join(safe_filename(p.display_name(PkgFormat::Vst3)));
     let cid = state::vst3_cid(&truce_build::plugin_id(&config.vendor.id, &p.bundle_id));
     let files: Vec<_> = fp
         .presets
@@ -427,17 +423,6 @@ fn vst3_presets_root(scope: InstallScope) -> Option<PathBuf> {
     }
 }
 
-/// Per-format display name: the truce.toml override when set, else
-/// the plugin name - the same resolution the format wrappers apply
-/// at registration, so preset directories match the name hosts
-/// group presets under.
-pub(crate) fn resolved_name<'a>(name_override: Option<&'a str>, name: &'a str) -> &'a str {
-    match name_override {
-        Some(n) if !n.is_empty() => n,
-        _ => name,
-    }
-}
-
 /// Emit `.aupreset` plists into the AU preset location
 /// (`[~]/Library/Audio/Presets/<Vendor>/<Plugin>/`), which Logic and
 /// `GarageBand` walk on AU instantiation. macOS-only, like the AU
@@ -460,7 +445,7 @@ pub(crate) fn emit_au_presets(
     };
     let dest_root = presets_root
         .join(safe_filename(&config.vendor.name))
-        .join(safe_filename(resolved_name(p.au_name.as_deref(), &p.name)));
+        .join(safe_filename(p.display_name(PkgFormat::Au2)));
 
     let au_type = fourcc_int(p.resolved_au_type())?;
     let subtype = fourcc_int(p.resolved_fourcc())?;
