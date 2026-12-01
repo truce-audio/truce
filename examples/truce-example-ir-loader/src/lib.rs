@@ -348,7 +348,7 @@ impl EditorUi<IrLoaderParams> for IrLoaderUi {
         egui::Panel::top("header")
             .exact_size(30.0)
             .frame(egui::Frame::NONE.fill(HEADER_BG))
-            .show_inside(ui, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(10.0);
                     ui.label(
@@ -362,7 +362,7 @@ impl EditorUi<IrLoaderParams> for IrLoaderUi {
 
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(12.0))
-            .show_inside(ui, |ui| {
+            .show(ui, |ui| {
                 let mut bypassed = ctx.params().bypass.value();
                 if ui.checkbox(&mut bypassed, "Bypass").changed() {
                     ctx.automate(P::Bypass, if bypassed { 1.0 } else { 0.0 });

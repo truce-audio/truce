@@ -4411,9 +4411,8 @@ dependencies = [
 
 [[package]]
 name = "truce-example-ir-loader"
-version = "6.3.0"
+version = "7.0.2"
 dependencies = [
- "clap-sys",
  "crossbeam-queue",
  "egui",
  "hound",
@@ -4427,7 +4426,6 @@ dependencies = [
  "truce-egui",
  "truce-font",
  "truce-loader",
- "truce-lv2",
  "truce-params",
  "truce-sample-loader",
  "truce-standalone",
@@ -4803,12 +4801,12 @@ dependencies = [
 
 [[package]]
 name = "truce-sample-loader"
-version = "6.3.0"
+version = "7.0.2"
 dependencies = [
  "hound",
  "symphonia",
  "tempfile",
- "thiserror 2.0.18",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
