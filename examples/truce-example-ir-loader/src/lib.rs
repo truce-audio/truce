@@ -811,6 +811,20 @@ mod tests {
         assert!(!params.loader.loading());
     }
 
+    /// The IR is resampled to the host's rate: the 48 kHz fixture's
+    /// 4 800 samples become 4 410 at 44.1 kHz.
+    #[test]
+    fn the_ir_is_resampled_to_the_host_rate() {
+        let params = IrLoaderParams::new();
+        params.ir_file_path.set(&fixture_path());
+        let mut state = IrLoader::init(&params, &InitContext::new(None));
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(44_100.0, 64));
+        assert_eq!(state.ir.first().map(|ch| ch.len()), Some(4_410));
+        // A rate change reloads at the new rate.
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(96_000.0, 64));
+        assert_eq!(state.ir.first().map(|ch| ch.len()), Some(9_600));
+    }
+
     /// A rate the resampler refuses is reported, not a panic.
     #[test]
     fn an_unusable_rate_is_reported() {
