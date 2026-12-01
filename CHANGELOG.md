@@ -2,6 +2,10 @@
 
 Notable changes per release.
 
+## 7.0.3
+
+- New crate `truce-sample-loader` decodes audio files (WAV; AIFF, FLAC, MP3 and AAC with its `symphonia` feature) and resamples them, for loading samples off the audio thread (#231). The `truce-example-ir-loader` example loads an impulse response on a thread of its own and swaps it into `process()` lock-free.
+
 ## 7.0.2
 
 - Params: `#[nested]` array lengths can be consts (#229); LV2 still needs a literal. The build metadata they need is schema 2, which tools built against an older truce refuse rather than misread.

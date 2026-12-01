@@ -1,15 +1,24 @@
 # truce-example-ir-loader
 
-Demonstrates off-audio-thread file loading via `truce-sample-loader`:
-an editor "Browse..." button (or a restored session) hands a file path
-to a background `LoadIrRequest`, which decodes and resamples it off the
-audio thread then swaps the result into `process()` through a pair of
-lock-free queues. The queues are guarded by a generation counter that
-rejects stale decodes from any superseded requests.
+Loads an impulse response off the audio thread with
+`truce-sample-loader`.
 
-`process()` itself is a pass-through - no DSP is applied to the loaded
-buffer. This example proves the load/swap plumbing only.
+The IR's path is saved with the session. The editor writes it - with
+Browse on macOS and Windows, or a path box on Linux, where there's no
+native dialog - and a session restore fills it in. `process()` notices
+the path change, claims a new generation, and posts a small request to
+the plugin's own loader thread. That thread decodes and resamples the
+latest request, drops any result a newer request has superseded, and
+hands the rest back through a lock-free queue. `process()` swaps it in
+only if its generation is still current, and returns the outgoing IR
+to the loader thread to free. `reset()` loads a changed path
+synchronously, so the first block after a restore already has it.
 
-See `README.md` in `truce-sample-loader` for the decode/resample API,
-and `examples/truce-example-fundsp-reverb-worker` for the queue-swap
-pattern this is modeled on.
+Decoding blocks on disk, so it runs on a dedicated thread rather than
+truce's shared `BackgroundTask` pool, which a blocked handler would
+stall for every truce instance in the host. The audio thread never
+allocates, frees or locks: `loading_an_ir_is_realtime_clean` checks
+that with `--features rt-paranoid`.
+
+`process()` is a pass-through: no DSP is applied to the loaded buffer.
+The example shows the load and swap plumbing only.

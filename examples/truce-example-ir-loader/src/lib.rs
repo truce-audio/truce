@@ -1,15 +1,32 @@
-//! Off-audio-thread IR loading. Browse (or a restored session) hands
-//! a path to a background [`LoadIrRequest`]; the result swaps into
-//! `process()` via a generation-guarded lock-free queue pair. See
-//! `truce-example-fundsp-reverb-worker` for the pattern.
+//! Off-audio-thread IR loading.
+//!
+//! The IR's path is a `#[persist]` field: the editor writes it (Browse,
+//! or the path box on Linux) and a session restore fills it. `process()`
+//! notices it change, claims a new generation and asks the plugin's own
+//! loader thread for it. That thread decodes the latest request only,
+//! drops a result a newer request has superseded, and hands the rest to
+//! `process()` through a lock-free queue, tagged with its generation, so
+//! a stale IR never swaps in.
+//!
+//! Decoding blocks on disk, so it runs on a dedicated thread rather than
+//! truce's shared `BackgroundTask` pool, where a blocked handler would
+//! stall every truce instance's background work. Only the audio thread
+//! (and `reset`, while it isn't running) claims generations, and it
+//! never allocates: it hashes the path to notice a change instead of
+//! copying it, and posts a `Copy` request.
 //!
 //! `process()` is pass-through only; convolution is a future example.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem;
-use std::path::PathBuf;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use crossbeam_queue::ArrayQueue;
+use truce::core::custom_state::{PersistField, StateCursor};
 use truce::prelude::*;
 use truce_core::editor::PluginContext;
 use truce_egui::theme::{HEADER_BG, HEADER_TEXT};
@@ -20,6 +37,10 @@ use IrLoaderParamsParamId as P;
 
 const WINDOW_W: u32 = 360;
 const WINDOW_H: u32 = 160;
+
+/// How long the loader thread sleeps when nothing wakes it, so a missed
+/// wake-up costs at most this much latency.
+const LOADER_IDLE: Duration = Duration::from_millis(100);
 
 // --- Parameters ---
 
@@ -36,114 +57,228 @@ pub struct IrLoaderParams {
     pub meter_loaded_samples: MeterSlot,
 
     #[persist = "ir_file_path"]
-    pub ir_file_path: RwLock<String>,
+    pub ir_file_path: IrPath,
 
-    /// `#[skip]`, not a parameter, so the receiverless
-    /// `run(&params)` can reach it via `Arc`.
+    /// `#[skip]`, not a parameter: the loader thread's side of the
+    /// handoff, shared with it by `Arc`.
     #[skip]
     pub loader: Arc<LoaderShared>,
+}
+
+/// The IR file's path. Shared, so the loader thread reads it itself and
+/// the audio thread never has to copy it.
+#[derive(Default)]
+pub struct IrPath(Arc<RwLock<String>>);
+
+impl IrPath {
+    #[must_use]
+    pub fn get(&self) -> String {
+        self.0.read().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    pub fn set(&self, path: &str) {
+        if let Ok(mut p) = self.0.write() {
+            p.clear();
+            p.push_str(path);
+        }
+    }
+}
+
+impl PersistField for IrPath {
+    fn persist_write(&self, buf: &mut Vec<u8>) {
+        (*self.0).persist_write(buf);
+    }
+
+    fn persist_read(&self, cursor: &mut StateCursor) {
+        (*self.0).persist_read(cursor);
+    }
 }
 
 // --- Shared state ---
 
 pub struct LoaderShared {
-    /// Background task -> audio: latest decoded IR.
+    /// Loader -> audio: the latest decoded IR.
     ready: ArrayQueue<DecodedIr>,
-    /// Audio -> background task: swapped-out buffers, dropped off
-    /// the audio thread.
-    discard: ArrayQueue<DecodedIr>,
-    last_error: AtomicCell<Option<DecodeErrorCode>>,
-    /// Claimed via [`Self::bump_generation`] by the editor thread
-    /// and by `process()`'s live-target check.
-    next_generation: AtomicCell<u64>,
-    /// `PluginContext` has no sample-rate accessor, so the editor
-    /// reads this (kept current by `reset()`/`process()`) to build
-    /// a [`LoadIrRequest`].
-    sample_rate: AtomicCell<f64>,
+    /// Audio -> loader: IRs swapped out or arrived stale, freed on the
+    /// loader thread.
+    discard: ArrayQueue<Vec<Arc<[f32]>>>,
+    /// The generation last requested (by `process` or `reset`); 0 is
+    /// none.
+    wanted: AtomicU64,
+    /// The host rate the latest request decodes for.
+    wanted_rate: AtomicCell<f64>,
+    /// The generation last handled, by the loader or by `reset`'s
+    /// synchronous load; the loader works while it trails `wanted`.
+    done: AtomicU64,
+    /// How the latest handled request ended, for the editor.
+    status: AtomicCell<Status>,
+    /// Stops the loader thread.
+    shutdown: AtomicBool,
 }
 
 impl Default for LoaderShared {
     fn default() -> Self {
         Self {
             ready: ArrayQueue::new(1),
-            discard: ArrayQueue::new(8),
-            last_error: AtomicCell::new(None),
-            next_generation: AtomicCell::new(1),
-            sample_rate: AtomicCell::new(44_100.0),
+            discard: ArrayQueue::new(4),
+            wanted: AtomicU64::new(0),
+            wanted_rate: AtomicCell::new(44_100.0),
+            done: AtomicU64::new(0),
+            status: AtomicCell::new(Status::default()),
+            shutdown: AtomicBool::new(false),
         }
     }
 }
 
 impl LoaderShared {
-    fn bump_generation(&self) -> u64 {
-        self.next_generation.fetch_add(1)
+    /// Whether a request is still being decoded.
+    pub fn loading(&self) -> bool {
+        self.wanted.load(Ordering::Acquire) != self.done.load(Ordering::Acquire)
+    }
+
+    /// Why the latest request failed, if it did. A failure a newer
+    /// request has superseded isn't reported.
+    pub fn error(&self) -> Option<LoadError> {
+        let status = self.status.load();
+        (status.generation == self.wanted.load(Ordering::Acquire))
+            .then_some(status.error)
+            .flatten()
     }
 }
 
 struct DecodedIr {
     channels: Vec<Arc<[f32]>>,
-    sample_rate: f64,
     generation: u64,
 }
 
-/// `Copy` version of `DecodeError`, for the `AtomicCell` status cell.
+/// How a request ended.
+#[derive(Copy, Clone, Debug, Default)]
+struct Status {
+    generation: u64,
+    error: Option<LoadError>,
+}
+
+/// `Copy` version of the load failures, for the `AtomicCell` status cell.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum DecodeErrorCode {
+pub enum LoadError {
     Io,
     UnsupportedFormat,
     Corrupt,
+    SampleRate,
 }
 
-impl DecodeErrorCode {
+impl LoadError {
     fn label(self) -> &'static str {
         match self {
-            DecodeErrorCode::Io => "File not found or unreadable",
-            DecodeErrorCode::UnsupportedFormat => "Unsupported audio format",
-            DecodeErrorCode::Corrupt => "Corrupt or malformed audio file",
+            LoadError::Io => "File not found or unreadable",
+            LoadError::UnsupportedFormat => "Unsupported audio format",
+            LoadError::Corrupt => "Corrupt or malformed audio file",
+            LoadError::SampleRate => "Sample rate can't be converted",
         }
     }
 }
 
-impl From<&truce_sample_loader::DecodeError> for DecodeErrorCode {
+impl From<&truce_sample_loader::DecodeError> for LoadError {
     fn from(e: &truce_sample_loader::DecodeError) -> Self {
         match e {
-            truce_sample_loader::DecodeError::Io(_) => DecodeErrorCode::Io,
-            truce_sample_loader::DecodeError::UnsupportedFormat(_) => {
-                DecodeErrorCode::UnsupportedFormat
-            }
-            truce_sample_loader::DecodeError::Corrupt(_) => DecodeErrorCode::Corrupt,
+            truce_sample_loader::DecodeError::Io(_) => LoadError::Io,
+            truce_sample_loader::DecodeError::UnsupportedFormat(_) => LoadError::UnsupportedFormat,
+            truce_sample_loader::DecodeError::Corrupt(_) => LoadError::Corrupt,
         }
     }
 }
 
-// --- Background task ---
-
-pub struct LoadIrRequest {
-    path: PathBuf,
-    target_sample_rate: f64,
-    generation: u64,
+/// Decode `path` and resample it to `sample_rate`. Blocks on disk and
+/// allocates: loader thread and `reset` only.
+fn load(path: &str, sample_rate: f64) -> Result<Vec<Arc<[f32]>>, LoadError> {
+    let decoded =
+        truce_sample_loader::decode_file(Path::new(path)).map_err(|e| LoadError::from(&e))?;
+    truce_sample_loader::resample_linear(decoded, sample_rate)
+        .map(|d| d.channels)
+        .map_err(|_| LoadError::SampleRate)
 }
 
-impl BackgroundTask for LoadIrRequest {
-    type Params = IrLoaderParams;
+/// A hash of `path`, so `process` can notice it change without copying
+/// it. Hashing a `str` doesn't allocate.
+fn path_hash(path: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
 
-    /// Decode and resample on the pool, off the audio thread.
-    fn run(self, params: &IrLoaderParams) {
-        let l = &params.loader;
-        while l.discard.pop().is_some() {}
+// --- Loader thread ---
 
-        match truce_sample_loader::decode_file(&self.path)
-            .map(|d| truce_sample_loader::resample(d, self.target_sample_rate))
-        {
-            Ok(decoded) => {
-                l.last_error.store(None);
-                let _ = l.ready.force_push(DecodedIr {
-                    channels: decoded.channels,
-                    sample_rate: decoded.sample_rate,
-                    generation: self.generation,
-                });
-            }
-            Err(e) => l.last_error.store(Some(DecodeErrorCode::from(&e))),
+/// The plugin's own thread for decoding. Joined when the DSP state drops,
+/// so it never outlives the plugin's code.
+pub struct LoaderThread {
+    shared: Arc<LoaderShared>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl LoaderThread {
+    fn spawn(shared: Arc<LoaderShared>, path: Arc<RwLock<String>>) -> Self {
+        let thread_shared = Arc::clone(&shared);
+        let handle = thread::Builder::new()
+            .name("truce-ir-loader".into())
+            .spawn(move || run_loader(&thread_shared, &path))
+            .expect("spawn the IR loader thread");
+        Self {
+            shared,
+            handle: Some(handle),
+        }
+    }
+
+    /// Wake the thread. Doesn't allocate or block; fine on the audio
+    /// thread.
+    fn wake(&self) {
+        if let Some(handle) = &self.handle {
+            handle.thread().unpark();
+        }
+    }
+}
+
+impl Drop for LoaderThread {
+    fn drop(&mut self) {
+        self.shared.shutdown.store(true, Ordering::Release);
+        self.wake();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// The loader thread: free what the audio thread hands back, then
+/// decode the latest request, if one is outstanding.
+fn run_loader(shared: &LoaderShared, path: &RwLock<String>) {
+    while !shared.shutdown.load(Ordering::Acquire) {
+        while shared.discard.pop().is_some() {}
+
+        let generation = shared.wanted.load(Ordering::Acquire);
+        if generation == shared.done.load(Ordering::Acquire) {
+            thread::park_timeout(LOADER_IDLE);
+            continue;
+        }
+        let sample_rate = shared.wanted_rate.load();
+        let path = path.read().map(|p| p.clone()).unwrap_or_default();
+        let result = load(&path, sample_rate);
+        shared.done.store(generation, Ordering::Release);
+
+        // Superseded while decoding: drop it here, off the audio thread,
+        // and move on to the newer request.
+        if shared.wanted.load(Ordering::Acquire) != generation {
+            continue;
+        }
+        shared.status.store(Status {
+            generation,
+            error: result.as_ref().err().copied(),
+        });
+        if let Ok(channels) = result {
+            // Displaces an older IR `process` hasn't taken yet, which
+            // drops here.
+            let _ = shared.ready.force_push(DecodedIr {
+                channels,
+                generation,
+            });
         }
     }
 }
@@ -153,25 +288,56 @@ impl BackgroundTask for LoadIrRequest {
 /// Stateless; DSP state lives in [`IrLoaderDspState`].
 pub struct IrLoader;
 
-/// Live IR buffer and the request it was built from. Decode runs on
-/// the framework's task pool, so there is no worker thread to own.
 pub struct IrLoaderDspState {
+    /// The live IR. Empty = nothing loaded; `process()` must not index
+    /// into it then.
     ir: Vec<Arc<[f32]>>,
-    current_generation: u64,
-    last_built_path: String,
+    /// The generation last claimed. Only this state's owner (the audio
+    /// thread, or `reset` while it isn't running) claims one.
+    generation: u64,
+    /// Hash of the path last requested.
+    path_hash: u64,
+    /// The rate the live IR was resampled to.
     sample_rate: f64,
+    /// Spawned by `init` (or `reset`, for a state built by `Default`).
+    loader: Option<LoaderThread>,
 }
 
 impl Default for IrLoaderDspState {
     fn default() -> Self {
         Self {
-            // Empty = silence. `process()` must treat an empty `ir`
-            // as nothing-loaded-yet, not index into it.
             ir: Vec::new(),
-            current_generation: 0,
-            last_built_path: String::new(),
+            generation: 0,
+            path_hash: path_hash(""),
             sample_rate: 0.0,
+            loader: None,
         }
+    }
+}
+
+impl IrLoaderDspState {
+    fn ensure_loader(&mut self, params: &IrLoaderParams) {
+        if self.loader.is_none() {
+            self.loader = Some(LoaderThread::spawn(
+                Arc::clone(&params.loader),
+                Arc::clone(&params.ir_file_path.0),
+            ));
+        }
+    }
+
+    fn wake_loader(&self) {
+        if let Some(loader) = &self.loader {
+            loader.wake();
+        }
+    }
+
+    /// Claim a generation and post it to the loader. Wait-free and
+    /// allocation-free.
+    fn request(&mut self, shared: &LoaderShared, sample_rate: f64) -> u64 {
+        self.generation += 1;
+        shared.wanted_rate.store(sample_rate);
+        shared.wanted.store(self.generation, Ordering::Release);
+        self.generation
     }
 }
 
@@ -179,42 +345,42 @@ impl PluginLogic for IrLoader {
     type Params = IrLoaderParams;
     type DspState = IrLoaderDspState;
 
-    /// Off the audio thread: rebuild synchronously if the path or
-    /// rate changed, so the first block after a restore is not stale.
+    fn init(params: &IrLoaderParams, _cx: &InitContext) -> IrLoaderDspState {
+        let mut state = IrLoaderDspState::default();
+        state.ensure_loader(params);
+        state
+    }
+
+    /// Off the audio thread: load synchronously if the path or rate
+    /// changed, so the first block after a restore isn't stale.
     fn reset(state: &mut IrLoaderDspState, params: &IrLoaderParams, config: &AudioConfig) {
-        let sample_rate = config.sample_rate;
-        params.loader.sample_rate.store(sample_rate);
-
-        let path = params
-            .ir_file_path
-            .read()
-            .map(|p| p.clone())
-            .unwrap_or_default();
-
-        if path.is_empty() {
-            state.sample_rate = sample_rate;
+        state.ensure_loader(params);
+        let shared = &params.loader;
+        let path = params.ir_file_path.get();
+        let hash = path_hash(&path);
+        if hash == state.path_hash && config.sample_rate.to_bits() == state.sample_rate.to_bits() {
             return;
         }
+        // The new generation makes any result in flight stale; drop one
+        // already delivered here, where freeing it is fine.
+        let generation = state.request(shared, config.sample_rate);
+        while shared.ready.pop().is_some() {}
+        state.path_hash = hash;
+        state.sample_rate = config.sample_rate;
 
-        let sr_changed = sample_rate.to_bits() != state.sample_rate.to_bits();
-        let path_changed = path != state.last_built_path;
-        if sr_changed || path_changed {
-            let w = &params.loader;
-            state.current_generation = w.bump_generation();
-            match truce_sample_loader::decode_file(std::path::Path::new(&path))
-                .map(|d| truce_sample_loader::resample(d, sample_rate))
-            {
-                Ok(decoded) => {
-                    state.ir = decoded.channels;
-                    w.last_error.store(None);
+        let error = if path.is_empty() {
+            None
+        } else {
+            match load(&path, config.sample_rate) {
+                Ok(ir) => {
+                    state.ir = ir;
+                    None
                 }
-                Err(e) => w.last_error.store(Some(DecodeErrorCode::from(&e))),
+                Err(e) => Some(e),
             }
-            state.last_built_path = path;
-            state.sample_rate = sample_rate;
-            // Safe to drop directly: reset() already runs off-thread.
-            while w.ready.pop().is_some() {}
-        }
+        };
+        shared.status.store(Status { generation, error });
+        shared.done.store(generation, Ordering::Release);
     }
 
     fn process(
@@ -224,44 +390,37 @@ impl PluginLogic for IrLoader {
         _events: &EventList,
         context: &mut ProcessContext,
     ) -> ProcessStatus {
-        let w = &params.loader;
-        w.sample_rate.store(context.sample_rate);
+        let shared = &params.loader;
 
-        // A generation mismatch means a superseded request; reroute
-        // to discard instead of swapping in.
-        if let Some(ready) = w.ready.pop() {
-            if ready.generation == state.current_generation {
-                let old_ir = mem::replace(&mut state.ir, ready.channels);
-                let outgoing_sample_rate = state.sample_rate;
-                state.sample_rate = ready.sample_rate;
-                let _ = w.discard.push(DecodedIr {
-                    channels: old_ir,
-                    sample_rate: outgoing_sample_rate,
-                    generation: 0,
-                });
+        // Take a delivered IR, swapping the current one out to be freed
+        // on the loader thread - or the delivered one itself, if a newer
+        // request superseded it. Only when the discard queue has room:
+        // this thread is its only producer, so the push below can't fail
+        // and drop (free) a buffer here.
+        if !shared.discard.is_full()
+            && let Some(ready) = shared.ready.pop()
+        {
+            let outgoing = if ready.generation == state.generation {
+                mem::replace(&mut state.ir, ready.channels)
             } else {
-                let _ = w.discard.push(ready);
-            }
+                ready.channels
+            };
+            let _ = shared.discard.push(outgoing);
+            state.wake_loader();
         }
 
-        // try_read never blocks; a busy lock just retries next block.
-        // Only load trigger on hosts with no editor.
+        // A new path: request it. `try_read` never blocks; a busy lock
+        // just retries next block.
         if !params.bypass.value()
-            && let Ok(path) = params.ir_file_path.try_read()
-            && *path != state.last_built_path
+            && let Ok(path) = params.ir_file_path.0.try_read()
             && !path.is_empty()
         {
-            let new_path = path.clone();
+            let hash = path_hash(&path);
             drop(path);
-            // Optimistic: avoids re-requesting a slow pool every block.
-            state.last_built_path.clone_from(&new_path);
-            state.current_generation = w.bump_generation();
-            if let Some(tasks) = context.tasks::<LoadIrRequest>() {
-                tasks.spawn_coalescing(LoadIrRequest {
-                    path: PathBuf::from(new_path),
-                    target_sample_rate: context.sample_rate,
-                    generation: state.current_generation,
-                });
+            if hash != state.path_hash {
+                state.path_hash = hash;
+                state.request(shared, context.sample_rate);
+                state.wake_loader();
             }
         }
 
@@ -289,59 +448,74 @@ impl PluginLogic for IrLoader {
 
 // --- Editor ---
 
+/// The editor only writes the path; `process()` notices the change and
+/// requests the load, so the audio thread stays the only one claiming
+/// generations.
 #[derive(Default)]
 struct IrLoaderUi {
     /// Linux edit buffer (no native dialog there).
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     edit_buf: String,
-    /// De-dupes `state_changed` against repeat restores.
-    last_dispatched_path: String,
+    /// The open file dialog's thread, if one is open: one at a time.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    dialog: Option<JoinHandle<()>>,
 }
 
 impl IrLoaderUi {
-    /// Does not write `ir_file_path`; callers write it first.
-    fn spawn_load(&mut self, ctx: &PluginContext<IrLoaderParams>, path: String) {
-        if path.is_empty() {
-            return;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn sync_path(&mut self, ctx: &PluginContext<IrLoaderParams>) {
+        self.edit_buf = ctx.params().ir_file_path.get();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[allow(clippy::unused_self)]
+    fn sync_path(&mut self, _ctx: &PluginContext<IrLoaderParams>) {}
+
+    /// Browse: an off-thread file dialog (rfd's picker panics on this
+    /// thread) that writes the chosen path. A click while one is open
+    /// does nothing.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn path_picker(&mut self, ui: &mut egui::Ui, ctx: &PluginContext<IrLoaderParams>) {
+        let open = self.dialog.as_ref().is_some_and(|d| !d.is_finished());
+        if ui
+            .add_enabled(!open, egui::Button::new("Browse..."))
+            .clicked()
+        {
+            let params = ctx.params().clone();
+            self.dialog = Some(thread::spawn(move || {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Audio", &["wav"])
+                    .pick_file()
+                {
+                    params.ir_file_path.set(&path.display().to_string());
+                }
+            }));
         }
-        self.last_dispatched_path.clone_from(&path);
-        let loader = &ctx.params().loader;
-        let generation = loader.bump_generation();
-        let target_sample_rate = loader.sample_rate.load();
-        if let Some(tasks) = ctx.tasks::<LoadIrRequest>() {
-            tasks.spawn_coalescing(LoadIrRequest {
-                path: PathBuf::from(path),
-                target_sample_rate,
-                generation,
-            });
+    }
+
+    /// No native dialog on Linux: type the path and press Enter.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn path_picker(&mut self, ui: &mut egui::Ui, ctx: &PluginContext<IrLoaderParams>) {
+        ui.label("IR file path (no native dialog on this platform):");
+        ui.add_space(4.0);
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut self.edit_buf)
+                .hint_text("/path/to/impulse.wav")
+                .desired_width(f32::INFINITY),
+        );
+        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            ctx.params().ir_file_path.set(&self.edit_buf);
         }
     }
 }
 
 impl EditorUi<IrLoaderParams> for IrLoaderUi {
     fn opened(&mut self, ctx: &PluginContext<IrLoaderParams>) {
-        let path = ctx
-            .params()
-            .ir_file_path
-            .read()
-            .map(|p| p.clone())
-            .unwrap_or_default();
-        self.edit_buf.clone_from(&path);
-        self.last_dispatched_path.clone_from(&path);
+        self.sync_path(ctx);
     }
 
-    /// Primary restore trigger; `process()`'s live-target check is
-    /// the fallback for hosts with no editor.
     fn state_changed(&mut self, ctx: &PluginContext<IrLoaderParams>) {
-        let path = ctx
-            .params()
-            .ir_file_path
-            .read()
-            .map(|p| p.clone())
-            .unwrap_or_default();
-        self.edit_buf.clone_from(&path);
-        if path != self.last_dispatched_path {
-            self.spawn_load(ctx, path);
-        }
+        self.sync_path(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, ctx: &PluginContext<IrLoaderParams>) {
@@ -369,44 +543,13 @@ impl EditorUi<IrLoaderParams> for IrLoaderUi {
                 }
                 ui.add_space(4.0);
 
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                {
-                    // rfd's picker panics if called on this thread; spawn off-thread.
-                    if ui.button("Browse...").clicked() {
-                        let params = ctx.params().clone();
-                        std::thread::spawn(move || {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Audio", &["wav"])
-                                .pick_file()
-                            {
-                                let path_str = path.display().to_string();
-                                if let Ok(mut guard) = params.ir_file_path.write() {
-                                    guard.clone_from(&path_str);
-                                }
-                            }
-                        });
-                    }
-                }
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                {
-                    ui.label("IR file path (no native dialog on this platform):");
-                    ui.add_space(4.0);
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.edit_buf)
-                            .hint_text("/path/to/impulse.wav")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        let path_str = self.edit_buf.clone();
-                        if let Ok(mut guard) = ctx.params().ir_file_path.write() {
-                            guard.clone_from(&path_str);
-                        }
-                        self.spawn_load(ctx, path_str);
-                    }
-                }
+                self.path_picker(ui, ctx);
 
                 ui.add_space(8.0);
-                if let Some(err) = ctx.params().loader.last_error.load() {
+                let loader = &ctx.params().loader;
+                if loader.loading() {
+                    ui.label("Loading...");
+                } else if let Some(err) = loader.error() {
                     ui.colored_label(egui::Color32::from_rgb(220, 90, 90), err.label());
                 } else {
                     let loaded_samples = ctx.get_meter(P::MeterLoadedSamples);
@@ -424,7 +567,6 @@ impl EditorUi<IrLoaderParams> for IrLoaderUi {
 truce::plugin! {
     logic: IrLoader,
     params: IrLoaderParams,
-    tasks: [LoadIrRequest],
 }
 
 // No-op without `--features rt-paranoid`; gates the audio-alloc tests below.
@@ -435,12 +577,18 @@ truce::enable_rt_paranoid!();
 #[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
-    fn fixture_path() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_ir.wav")
+    const RATE: f64 = 48_000.0;
+
+    fn fixture_path() -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/test_ir.wav")
+            .display()
+            .to_string()
     }
 
-    fn write_wav(path: &std::path::Path, sample_rate: u32, samples: &[f32]) {
+    fn write_wav(path: &Path, sample_rate: u32, samples: &[f32]) {
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate,
@@ -452,6 +600,46 @@ mod tests {
             writer.write_sample(s).unwrap();
         }
         writer.finalize().unwrap();
+    }
+
+    /// A runner and the params it processes, at 48 kHz.
+    struct Rig {
+        params: IrLoaderParams,
+        runner: truce_test::BlockRunner<IrLoader>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let params = IrLoaderParams::new();
+            let runner = truce_test::BlockRunner::<IrLoader>::new(&params).sample_rate(RATE);
+            Self { params, runner }
+        }
+
+        fn block(&mut self) {
+            let input = [0.0f32; 64];
+            let inputs: [&[f32]; 2] = [&input, &input];
+            self.runner
+                .run(&self.params, &inputs, &EventList::with_capacity(0));
+        }
+
+        /// Process blocks until the loader has handled the latest request
+        /// and its result, if any, has been taken. Panics after 5 s.
+        fn settle(&mut self) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                self.block();
+                let loader = &self.params.loader;
+                if !loader.loading() && loader.ready.is_empty() {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "the loader never settled");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn ir_len(&self) -> Option<usize> {
+            self.runner.state().ir.first().map(|ch| ch.len())
+        }
     }
 
     #[test]
@@ -489,23 +677,8 @@ mod tests {
         truce_test::assert_corrupt_state_no_crash::<Plugin>();
     }
 
-    /// Steady state must never allocate; checked only with `--features rt-paranoid`.
-    #[test]
-    fn process_is_allocation_free_steady_state() {
-        use std::time::Duration;
-        use truce_test::{InputSource, assert_no_audio_alloc, driver};
-
-        assert_no_audio_alloc(|| {
-            driver!(Plugin)
-                .duration(Duration::from_millis(40))
-                .input(InputSource::Constant(0.5))
-                .run()
-        });
-    }
-
     #[test]
     fn renders_nonzero_output() {
-        use std::time::Duration;
         use truce_test::{InputSource, assertions, driver};
 
         let result = driver!(Plugin)
@@ -516,134 +689,137 @@ mod tests {
         assertions::assert_nonzero(&result);
     }
 
-    // `BlockRunner` has no task pool: `context.tasks()` returns
-    // `None`, so tests call `LoadIrRequest::run()` directly instead.
+    /// One 64-frame block through `process` inside an `RtSection`, as a
+    /// host's audio thread runs it, so the rt-paranoid checker watches
+    /// `process` alone - not the harness's own buffers around it.
+    fn process_rt(state: &mut IrLoaderDspState, params: &IrLoaderParams) {
+        let input = [0.0f32; 64];
+        let inputs: [&[f32]; 2] = [&input, &input];
+        let (mut left, mut right) = ([0.0f32; 64], [0.0f32; 64]);
+        let mut outputs: [&mut [f32]; 2] = [&mut left, &mut right];
+        let transport = TransportInfo::default();
+        let events = EventList::with_capacity(0);
+        let mut out_events = EventList::with_capacity(16);
+        // SAFETY: the input and output buffers are disjoint locals that
+        // outlive the `AudioBuffer`.
+        let mut buffer = unsafe { AudioBuffer::from_slices(&inputs, &mut outputs, 64) };
+        let mut context = ProcessContext::new(&transport, RATE, 64, &mut out_events);
+        let _rt = truce::core::rt::RtSection::enter();
+        IrLoader::process(state, params, &mut buffer, &events, &mut context);
+    }
 
-    /// Driving the fixture through the full plugin lands the same
-    /// data it decodes to directly in `state.ir`.
+    /// Noticing a new path, requesting it, swapping the decoded IR in and
+    /// discarding a stale one neither allocate, free nor lock on the
+    /// audio thread. Checked with `--features rt-paranoid`.
+    #[test]
+    fn loading_an_ir_is_realtime_clean() {
+        let params = IrLoaderParams::new();
+        let mut state = IrLoader::init(&params, &InitContext::new(None));
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(RATE, 64));
+        params.ir_file_path.set(&fixture_path());
+
+        truce_test::assert_realtime_clean(|| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while state.ir.is_empty() {
+                assert!(Instant::now() < deadline, "the IR never loaded");
+                process_rt(&mut state, &params);
+                thread::sleep(Duration::from_millis(1));
+            }
+            let _ = params.loader.ready.force_push(DecodedIr {
+                channels: vec![Arc::from(vec![0.0_f32; 10])],
+                generation: state.generation - 1,
+            });
+            process_rt(&mut state, &params);
+        });
+        assert_eq!(state.ir.first().map(|ch| ch.len()), Some(4_800));
+    }
+
+    /// The fixture, set as the path, reaches the live IR through the
+    /// loader thread.
     #[test]
     fn fixture_loads_end_to_end() {
-        let decoded = truce_sample_loader::decode_file(&fixture_path()).unwrap();
-        assert_eq!(decoded.channels.len(), 1);
-        assert_eq!(decoded.sample_rate, 48_000.0);
+        let decoded = truce_sample_loader::decode_file(Path::new(&fixture_path())).unwrap();
+        assert_eq!(decoded.sample_rate, RATE);
         assert_eq!(decoded.channels[0].len(), 4_800);
 
-        let params = IrLoaderParams::new();
-        let mut runner = truce_test::BlockRunner::<IrLoader>::new(&params).sample_rate(48_000.0);
-        let input = [0.0f32; 64];
-        let inputs: [&[f32]; 2] = [&input, &input];
-        let events = EventList::with_capacity(0);
-
-        *params.ir_file_path.write().unwrap() = fixture_path().display().to_string();
-        runner.run(&params, &inputs, &events);
-        let generation = runner.state().current_generation;
-        assert_ne!(
-            generation, 0,
-            "live-target check should have claimed a generation"
-        );
-        assert!(runner.state().ir.is_empty(), "nothing to swap in yet");
-
-        LoadIrRequest {
-            path: fixture_path(),
-            target_sample_rate: 48_000.0,
-            generation,
-        }
-        .run(&params);
-
-        runner.run(&params, &inputs, &events);
-        assert_eq!(runner.state().ir.len(), 1);
-        assert_eq!(runner.state().ir[0].len(), 4_800);
-        assert!(params.loader.last_error.load().is_none());
+        let mut rig = Rig::new();
+        rig.params.ir_file_path.set(&fixture_path());
+        rig.settle();
+        assert_eq!(rig.ir_len(), Some(4_800));
+        assert_eq!(rig.params.loader.error(), None);
     }
 
-    /// A nonexistent path must not panic, must surface via the
-    /// status cell, and must not allocate on the audio thread.
+    /// A missing file doesn't panic, swaps nothing in, and reports why.
     #[test]
     fn missing_file_surfaces_error_no_panic() {
-        use truce_test::assert_no_audio_alloc;
-
-        let params = IrLoaderParams::new();
-        let mut runner = truce_test::BlockRunner::<IrLoader>::new(&params).sample_rate(48_000.0);
-        let input = [0.0f32; 64];
-        let inputs: [&[f32]; 2] = [&input, &input];
-        let events = EventList::with_capacity(0);
-
-        *params.ir_file_path.write().unwrap() = "/nonexistent/path/does-not-exist.wav".to_string();
-        let out = assert_no_audio_alloc(|| runner.run(&params, &inputs, &events));
-        assert!(out.audio[0].iter().all(|s| s.is_finite()));
-        let generation = runner.state().current_generation;
-        assert_ne!(generation, 0);
-
-        LoadIrRequest {
-            path: PathBuf::from("/nonexistent/path/does-not-exist.wav"),
-            target_sample_rate: 48_000.0,
-            generation,
-        }
-        .run(&params);
-
-        assert_eq!(params.loader.last_error.load(), Some(DecodeErrorCode::Io));
-        runner.run(&params, &inputs, &events);
-        assert!(
-            runner.state().ir.is_empty(),
-            "failed decode must not swap anything in"
-        );
+        let mut rig = Rig::new();
+        rig.params
+            .ir_file_path
+            .set("/nonexistent/path/does-not-exist.wav");
+        rig.settle();
+        assert_eq!(rig.ir_len(), None);
+        assert_eq!(rig.params.loader.error(), Some(LoadError::Io));
     }
 
-    /// Only the newer generation's decode lands, even if the stale
-    /// one arrives after.
+    /// Paths changed faster than the loader decodes: only the last one's
+    /// IR lands, and a failure from a superseded one isn't reported.
     #[test]
-    fn generation_race_keeps_only_newest() {
+    fn the_latest_path_wins() {
         let dir = tempfile::tempdir().unwrap();
-        let stale_path = dir.path().join("stale.wav");
-        let fresh_path = dir.path().join("fresh.wav");
-        write_wav(&stale_path, 48_000, &vec![0.0; 2_400]);
-        write_wav(&fresh_path, 48_000, &vec![0.0; 4_800]);
+        let short = dir.path().join("short.wav");
+        let long = dir.path().join("long.wav");
+        write_wav(&short, 48_000, &vec![0.0; 2_400]);
+        write_wav(&long, 48_000, &vec![0.0; 4_800]);
 
+        let mut rig = Rig::new();
+        for path in [&short, &dir.path().join("missing.wav"), &long] {
+            rig.params.ir_file_path.set(&path.display().to_string());
+            rig.block();
+        }
+        rig.settle();
+        assert_eq!(rig.ir_len(), Some(4_800));
+        assert_eq!(rig.params.loader.error(), None);
+    }
+
+    /// An IR delivered for a superseded generation never swaps in; it goes
+    /// back to the loader to be freed.
+    #[test]
+    fn a_stale_delivery_is_discarded() {
+        let mut rig = Rig::new();
+        rig.params.ir_file_path.set(&fixture_path());
+        rig.settle();
+
+        let stale: Arc<[f32]> = Arc::from(vec![0.0_f32; 10]);
+        let _ = rig.params.loader.ready.force_push(DecodedIr {
+            channels: vec![stale],
+            generation: rig.runner.state().generation - 1,
+        });
+        rig.block();
+        assert_eq!(rig.ir_len(), Some(4_800));
+        assert!(rig.params.loader.ready.is_empty());
+    }
+
+    /// `reset` loads a restored path synchronously, so the first block
+    /// already has it.
+    #[test]
+    fn reset_loads_synchronously() {
         let params = IrLoaderParams::new();
-        let mut runner = truce_test::BlockRunner::<IrLoader>::new(&params).sample_rate(48_000.0);
-        let input = [0.0f32; 64];
-        let inputs: [&[f32]; 2] = [&input, &input];
-        let events = EventList::with_capacity(0);
+        params.ir_file_path.set(&fixture_path());
+        let mut state = IrLoader::init(&params, &InitContext::new(None));
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(RATE, 64));
+        assert_eq!(state.ir.first().map(|ch| ch.len()), Some(4_800));
+        assert!(!params.loader.loading());
+    }
 
-        *params.ir_file_path.write().unwrap() = stale_path.display().to_string();
-        runner.run(&params, &inputs, &events);
-        let gen_stale = runner.state().current_generation;
-
-        *params.ir_file_path.write().unwrap() = fresh_path.display().to_string();
-        runner.run(&params, &inputs, &events);
-        let gen_fresh = runner.state().current_generation;
-        assert_ne!(gen_stale, gen_fresh);
-        assert!(
-            runner.state().ir.is_empty(),
-            "nothing should have swapped in yet"
-        );
-
-        // Stale result arrives after being superseded; must be rejected.
-        LoadIrRequest {
-            path: stale_path,
-            target_sample_rate: 48_000.0,
-            generation: gen_stale,
-        }
-        .run(&params);
-        runner.run(&params, &inputs, &events);
-        assert!(
-            runner.state().ir.is_empty(),
-            "stale decode must not have landed in state.ir"
-        );
-
-        LoadIrRequest {
-            path: fresh_path,
-            target_sample_rate: 48_000.0,
-            generation: gen_fresh,
-        }
-        .run(&params);
-        runner.run(&params, &inputs, &events);
-        assert_eq!(runner.state().ir.len(), 1);
-        assert_eq!(
-            runner.state().ir[0].len(),
-            4_800,
-            "only the fresh decode should have landed"
-        );
+    /// A rate the resampler refuses is reported, not a panic.
+    #[test]
+    fn an_unusable_rate_is_reported() {
+        let params = IrLoaderParams::new();
+        params.ir_file_path.set(&fixture_path());
+        let mut state = IrLoader::init(&params, &InitContext::new(None));
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(0.0, 64));
+        assert_eq!(state.ir.len(), 0);
+        assert_eq!(params.loader.error(), Some(LoadError::SampleRate));
     }
 
     #[cfg(target_os = "macos")]
