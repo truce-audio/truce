@@ -1,6 +1,7 @@
 //! Decode audio files. WAV is always on; other formats need the
 //! `symphonia` feature.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -8,12 +9,25 @@ use std::sync::Arc;
 /// buffer per channel. `sample_rate` is the file's native rate; use
 /// [`crate::resample_linear`] to change it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DecodedAudio {
     pub channels: Vec<Arc<[f32]>>,
     pub sample_rate: f64,
 }
 
+impl DecodedAudio {
+    /// Audio from per-channel buffers at `sample_rate`.
+    #[must_use]
+    pub fn new(channels: Vec<Arc<[f32]>>, sample_rate: f64) -> Self {
+        Self {
+            channels,
+            sample_rate,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum DecodeError {
     #[error("failed to read audio file: {0}")]
     Io(#[from] std::io::Error),
@@ -23,25 +37,31 @@ pub enum DecodeError {
     Corrupt(String),
 }
 
-impl From<hound::Error> for DecodeError {
-    fn from(e: hound::Error) -> Self {
-        match e {
-            hound::Error::IoError(io) => DecodeError::Io(io),
-            hound::Error::FormatError(msg) => DecodeError::Corrupt(msg.to_string()),
-            hound::Error::Unsupported => {
-                DecodeError::UnsupportedFormat("unsupported WAV encoding".to_string())
-            }
-            hound::Error::TooWide
-            | hound::Error::UnfinishedSample
-            | hound::Error::InvalidSampleFormat => DecodeError::Corrupt(e.to_string()),
+/// A `hound` error as a [`DecodeError`]. Private, so `hound`'s version
+/// stays out of the public API.
+fn wav_error(e: hound::Error) -> DecodeError {
+    match e {
+        hound::Error::IoError(io) => DecodeError::Io(io),
+        hound::Error::FormatError(msg) => DecodeError::Corrupt(msg.to_string()),
+        hound::Error::Unsupported => {
+            DecodeError::UnsupportedFormat("unsupported WAV encoding".to_string())
         }
+        hound::Error::TooWide
+        | hound::Error::UnfinishedSample
+        | hound::Error::InvalidSampleFormat => DecodeError::Corrupt(e.to_string()),
     }
 }
 
 /// Decode an audio file into memory.
 ///
-/// Uses `hound` for `.wav` files (by extension); other formats need
-/// the `symphonia` feature.
+/// The file's contents pick the decoder, not its extension: a RIFF/WAVE
+/// file decodes with `hound` whatever it's named (`.wav`, `.wave`,
+/// `.bwf`, none), and anything else needs the `symphonia` feature, which
+/// reads AIFF, FLAC, MP3 and AAC in MP4. MP3's encoder delay and padding
+/// are trimmed. AAC's aren't - symphonia doesn't trim them for MP4 - so
+/// decoded AAC starts with the encoder's priming silence (1,024 frames
+/// from most encoders, 2,112 from Apple's) and runs that much longer.
+/// For an impulse response that's added latency: prefer WAV, FLAC or MP3.
 ///
 /// # Errors
 ///
@@ -49,12 +69,7 @@ impl From<hound::Error> for DecodeError {
 /// [`DecodeError::UnsupportedFormat`] for an unrecognized or
 /// unsupported encoding, [`DecodeError::Corrupt`] for malformed data.
 pub fn decode_file(path: &Path) -> Result<DecodedAudio, DecodeError> {
-    let is_wav = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-
-    if is_wav {
+    if is_riff_wave(path)? {
         return decode_wav(path);
     }
 
@@ -65,16 +80,26 @@ pub fn decode_file(path: &Path) -> Result<DecodedAudio, DecodeError> {
     #[cfg(not(feature = "symphonia"))]
     {
         Err(DecodeError::UnsupportedFormat(format!(
-            "unrecognized extension for {} - enable the `symphonia` feature for non-WAV formats",
+            "{} isn't a WAV file - enable the `symphonia` feature for AIFF, FLAC, MP3 and AAC",
             path.display()
         )))
     }
 }
 
+/// Whether `path` starts with a RIFF/WAVE header. A file too short to
+/// hold one isn't a WAV.
+fn is_riff_wave(path: &Path) -> Result<bool, DecodeError> {
+    let mut header = Vec::with_capacity(12);
+    std::fs::File::open(path)?
+        .take(12)
+        .read_to_end(&mut header)?;
+    Ok(header.len() == 12 && &header[..4] == b"RIFF" && &header[8..] == b"WAVE")
+}
+
 fn decode_wav(path: &Path) -> Result<DecodedAudio, DecodeError> {
-    let mut reader = hound::WavReader::open(path)?;
+    let mut reader = hound::WavReader::open(path).map_err(wav_error)?;
     let spec = reader.spec();
-    let num_channels = spec.channels as usize;
+    let num_channels = usize::from(spec.channels);
     if num_channels == 0 {
         return Err(DecodeError::Corrupt(
             "WAV file declares 0 channels".to_string(),
@@ -85,12 +110,28 @@ fn decode_wav(path: &Path) -> Result<DecodedAudio, DecodeError> {
             "WAV file declares a 0 Hz sample rate".to_string(),
         ));
     }
-    let mut channels: Vec<Vec<f32>> = vec![Vec::new(); num_channels];
+
+    // The header gives the length, so each channel is allocated once, at
+    // its final size, and written in place - not built in a `Vec` and
+    // copied into an `Arc`, which would hold two copies at the peak.
+    let frames = reader.duration() as usize;
+    let mut channels: Vec<Arc<[f32]>> = (0..num_channels)
+        .map(|_| std::iter::repeat_n(0.0, frames).collect())
+        .collect();
+    let mut outs: Vec<&mut [f32]> = channels
+        .iter_mut()
+        .map(|ch| Arc::get_mut(ch).expect("a fresh Arc is unshared"))
+        .collect();
+    let mut store = |i: usize, sample: f32| {
+        if let Some(slot) = outs[i % num_channels].get_mut(i / num_channels) {
+            *slot = sample;
+        }
+    };
 
     match spec.sample_format {
         hound::SampleFormat::Float => {
             for (i, sample) in reader.samples::<f32>().enumerate() {
-                channels[i % num_channels].push(sample?);
+                store(i, sample.map_err(wav_error)?);
             }
         }
         hound::SampleFormat::Int => {
@@ -99,16 +140,13 @@ fn decode_wav(path: &Path) -> Result<DecodedAudio, DecodeError> {
             let max_amplitude = 2f64.powi(i32::from(spec.bits_per_sample) - 1);
             for (i, sample) in reader.samples::<i32>().enumerate() {
                 #[allow(clippy::cast_possible_truncation)]
-                let normalized = (f64::from(sample?) / max_amplitude) as f32;
-                channels[i % num_channels].push(normalized);
+                let normalized = (f64::from(sample.map_err(wav_error)?) / max_amplitude) as f32;
+                store(i, normalized);
             }
         }
     }
 
-    Ok(DecodedAudio {
-        channels: channels.into_iter().map(Arc::from).collect(),
-        sample_rate: f64::from(spec.sample_rate),
-    })
+    Ok(DecodedAudio::new(channels, f64::from(spec.sample_rate)))
 }
 
 #[cfg(feature = "symphonia")]
@@ -129,13 +167,14 @@ fn decode_symphonia(path: &Path) -> Result<DecodedAudio, DecodeError> {
         hint.with_extension(ext);
     }
 
+    // Gapless: trim the encoder's delay and padding where the format
+    // records them (MP3), so the audio starts where the source did.
+    let format_options = FormatOptions {
+        enable_gapless: true,
+        ..FormatOptions::default()
+    };
     let probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
+        .format(&hint, mss, &format_options, &MetadataOptions::default())
         .map_err(|e| DecodeError::UnsupportedFormat(e.to_string()))?;
     let mut format = probed.format;
 

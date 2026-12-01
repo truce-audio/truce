@@ -84,9 +84,11 @@ fn resample_scales_output_length() {
 /// capacity-overflow panic on whatever thread resampled.
 #[test]
 fn resample_rejects_unusable_rates() {
-    let audio = |sample_rate| truce_sample_loader::DecodedAudio {
-        channels: vec![std::sync::Arc::from(vec![0.0_f32; 16])],
-        sample_rate,
+    let audio = |sample_rate| {
+        truce_sample_loader::DecodedAudio::new(
+            vec![std::sync::Arc::from(vec![0.0_f32; 16])],
+            sample_rate,
+        )
     };
     for (from, to) in [
         (0.0, 48_000.0),
@@ -110,6 +112,32 @@ fn a_wav_declaring_0_hz_is_corrupt() {
     bytes[24..28].copy_from_slice(&0u32.to_le_bytes());
     std::fs::write(&path, bytes).unwrap();
     assert!(matches!(decode_file(&path), Err(DecodeError::Corrupt(_))));
+}
+
+/// The contents pick the decoder, not the extension: a WAV named
+/// `.wave` or `.bwf`, or with no extension, decodes.
+#[test]
+fn a_wav_decodes_whatever_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["take.wave", "take.bwf", "take", "take.WAV"] {
+        let path = dir.path().join(name);
+        write_test_wav(&path, 48_000, 1, &[0.25, -0.5]);
+        let decoded = decode_file(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(decoded.channels[0].len(), 2, "{name}");
+    }
+}
+
+/// A file named `.wav` that isn't one is an unsupported format, not a
+/// corrupt WAV.
+#[test]
+fn a_non_wav_named_wav_is_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("not-a-wav.wav");
+    std::fs::write(&path, b"fLaC\0\0\0\x22 not really flac either").unwrap();
+    assert!(matches!(
+        decode_file(&path),
+        Err(DecodeError::UnsupportedFormat(_))
+    ));
 }
 
 #[test]
@@ -166,6 +194,18 @@ mod symphonia_tests {
         file.extend_from_slice(&(body.len() as u32).to_be_bytes());
         file.extend_from_slice(&body);
         std::fs::write(path, file).unwrap();
+    }
+
+    /// An AIFF named `.wav` reaches symphonia by its contents, instead of
+    /// failing as a corrupt WAV.
+    #[test]
+    fn an_aiff_named_wav_decodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("really-aiff.wav");
+        write_test_aiff(&path, 48_000, 1, &[0, 16_384, -16_384]);
+        let decoded = decode_file(&path).unwrap();
+        assert_eq!(decoded.channels[0].len(), 3);
+        assert!((decoded.channels[0][1] - 0.5).abs() < 1e-4);
     }
 
     /// The symphonia path decodes a real file: channels split from the
