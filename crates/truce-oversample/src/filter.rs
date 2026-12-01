@@ -1,20 +1,22 @@
-//! Halfband lowpass FIR, cutoff Fs/4: even taps exactly 0, center 0.5;
-//! one design serves both up and downsample. Windowed-sinc, built once
-//! at construction.
+//! Halfband lowpass FIR, cutoff Fs/4: every even offset from the center
+//! tap is exactly 0, and the center is 0.5. One design serves both
+//! directions. Windowed-sinc (Kaiser), built once at construction.
+//!
+//! The filter runs polyphase. Upsampling by 2 zero-stuffs its input, so
+//! half the products are with zeros, and decimating by 2 discards every
+//! other output, so half the outputs needn't be computed. What's left per
+//! low-rate sample is one dot product over the nonzero taps plus the
+//! center tap's delayed sample: about a quarter of a dense convolution.
 //!
 //! <https://ccrma.stanford.edu/~jos/sasp/Window_Method_FIR_Filter.html>
 
-// This module converts between taps and samples. Tap counts and delays
-// never approach 2^32, so the casts are deliberate and bounded.
-#![allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap
-)]
+// Tap counts and delays never approach 2^32, so the casts are deliberate
+// and bounded.
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_wrap)]
 
-/// Approximated kaiser window beta for ~80 dB stopband attenuation
-/// (`beta = 0.1102 * (A - 8.7)` for `A > 50`). Affects filter *design*
-/// time, not `process_sample`.
+/// Kaiser window beta for about 80 dB of stopband attenuation
+/// (`beta = 0.1102 * (A - 8.7)` for `A > 50`). How much of that a stage
+/// reaches, and from which frequency, depends on its length.
 ///
 /// See <https://en.wikipedia.org/wiki/Kaiser_window>.
 const KAISER_BETA: f64 = 7.857;
@@ -39,42 +41,15 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-/// One halfband stage's taps + delay line; up and down directions
-/// share the same design, so [`Oversampler`](crate::Oversampler)
-/// builds one instance per direction per stage.
-pub struct HalfbandFilter {
-    /// Symmetric FIR taps, length `num_taps` (odd). Every even-offset
-    /// tap around the center is exactly `0.0` by construction (see
-    /// module docs), stored dense rather than compacted, so
-    /// `process_sample` stays a plain convolution instead of a
-    /// sparse-tap special case.
-    taps: Vec<f64>,
-    /// Ring buffer of the last `num_taps` input samples.
-    delay: Vec<f64>,
-    /// Index the *next* sample gets written to in `delay`.
-    pos: usize,
-}
-
-impl HalfbandFilter {
-    /// Designs a halfband lowpass with `num_taps` taps (must be odd so
-    /// the impulse response has an exact integer-sample center, i.e. an
-    /// exact integer group delay). Not real-time safe and should only
-    /// be called from a plugin's construction path, never from
-    /// `process`.
-    ///
-    /// # Panics
-    /// Panics if `num_taps` is even or less than 3.
-    #[must_use]
-    pub fn design(num_taps: usize) -> Self {
-        assert!(
-            num_taps >= 3 && num_taps % 2 == 1,
-            "halfband filter needs an odd tap count >= 3, got {num_taps}"
-        );
-        let center = (num_taps - 1) / 2;
-        let alpha = center as f64;
-
-        let mut taps = vec![0.0_f64; num_taps];
-        for (n, tap) in taps.iter_mut().enumerate() {
+/// The dense taps of a `num_taps` halfband design, as a plain FIR would
+/// use them. The polyphase filter keeps only the nonzero ones.
+fn design_taps(num_taps: usize) -> Vec<f64> {
+    let center = (num_taps - 1) / 2;
+    let alpha = center as f64;
+    // Constant across the taps; hoisted out of the loop.
+    let window_norm = bessel_i0(KAISER_BETA);
+    (0..num_taps)
+        .map(|n| {
             let k = n as isize - center as isize;
             // h[n] = 0.5 * sinc(k/2). sin(pi*k/2) is 0 for even k,
             // +-1 for odd k mod 4 - integer case analysis avoids
@@ -87,56 +62,166 @@ impl HalfbandFilter {
                 let sign = if k.rem_euclid(4) == 1 { 1.0 } else { -1.0 };
                 sign / (std::f64::consts::PI * k as f64)
             };
-
-            // Kaiser window.
             let ratio = (n as f64 - alpha) / alpha;
             let inside = (1.0 - ratio * ratio).max(0.0);
-            let window = bessel_i0(KAISER_BETA * inside.sqrt()) / bessel_i0(KAISER_BETA);
+            ideal * bessel_i0(KAISER_BETA * inside.sqrt()) / window_norm
+        })
+        .collect()
+}
 
-            *tap = ideal * window;
+/// `a . b` over equal-length slices, in eight independent lanes so the
+/// compiler can vectorize it (a single running sum is a dependency chain
+/// it may not reorder).
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut lanes = [0.0_f32; 8];
+    let (a8, a_rest) = a.as_chunks::<8>();
+    let (b8, b_rest) = b.as_chunks::<8>();
+    for (x, y) in a8.iter().zip(b8) {
+        for l in 0..8 {
+            lanes[l] += x[l] * y[l];
         }
+    }
+    let tail: f32 = a_rest.iter().zip(b_rest).map(|(x, y)| x * y).sum();
+    lanes.iter().sum::<f32>() + tail
+}
 
+/// The last `len` samples of a stream, readable as one contiguous slice,
+/// oldest first. Each sample is written twice, `len` apart, so the window
+/// never wraps and reading it needs no modulo.
+struct History {
+    buf: Vec<f32>,
+    /// Where the next sample goes, in `0..len`.
+    pos: usize,
+}
+
+impl History {
+    fn new(len: usize) -> Self {
         Self {
-            taps,
-            delay: vec![0.0_f64; num_taps],
+            buf: vec![0.0; 2 * len],
             pos: 0,
         }
     }
 
-    /// Group delay in samples: exact (not approximate) for a
-    /// symmetric linear-phase FIR with an odd tap count: it's the
-    /// center tap's index.
+    fn len(&self) -> usize {
+        self.buf.len() / 2
+    }
+
+    /// Append `x` and return the window, oldest first: `window[len - 1]`
+    /// is `x`, `window[len - 1 - d]` the sample `d` before it.
+    fn push(&mut self, x: f32) -> &[f32] {
+        let len = self.len();
+        self.buf[self.pos] = x;
+        self.buf[self.pos + len] = x;
+        self.pos += 1;
+        if self.pos == len {
+            self.pos = 0;
+        }
+        &self.buf[self.pos..self.pos + len]
+    }
+
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.pos = 0;
+    }
+}
+
+/// One halfband stage, run as an upsampler or a downsampler by 2.
+///
+/// Its dense taps `c[0..N]` are nonzero only at the center `c[M]`
+/// (`M = (N - 1) / 2`, `c[M] = 0.5`) and at offsets an odd distance from
+/// it. `N = 4k + 3` makes `M` odd, so those are the even indices
+/// `c[0], c[2], ..., c[N - 1]`, which the filter keeps. The design is
+/// symmetric, so they read the same in either order.
+///
+/// An instance keeps one direction's history; use one per direction per
+/// stage.
+pub struct HalfbandFilter {
+    /// The nonzero taps at even indices, `(N + 1) / 2` of them, in `f32`
+    /// to match the audio.
+    taps: Vec<f32>,
+    /// `M`: the dense filter's group delay, in samples at its rate.
+    group_delay: u32,
+    /// Upsampling: the input. Downsampling: the input's even samples.
+    long: History,
+    /// Downsampling only: the input's odd samples, which meet just the
+    /// center tap.
+    odd: History,
+}
+
+impl HalfbandFilter {
+    /// Designs a halfband lowpass with `num_taps` taps. Allocates; call it
+    /// off the audio thread.
     ///
-    /// See <https://en.wikipedia.org/wiki/Group_delay_and_phase_delay> and
-    /// <https://ccrma.stanford.edu/~jos/filters/Group_Delay.html>.
+    /// # Panics
+    /// Panics unless `num_taps` is 3, 7, 11, ... (`4k + 3`). Any other odd
+    /// length only adds two zero taps at the ends.
+    #[must_use]
+    pub fn design(num_taps: usize) -> Self {
+        assert!(
+            num_taps % 4 == 3,
+            "halfband filter needs 4k + 3 taps (3, 7, 11, ...), got {num_taps}"
+        );
+        let dense = design_taps(num_taps);
+        #[allow(clippy::cast_possible_truncation)] // taps are well inside f32's range
+        let taps: Vec<f32> = dense.iter().step_by(2).map(|&c| c as f32).collect();
+        let group_delay = (num_taps - 1) / 2;
+        Self {
+            long: History::new(taps.len()),
+            // `odd` is read at delay `(M + 1) / 2`.
+            odd: History::new(group_delay.div_ceil(2) + 1),
+            taps,
+            group_delay: u32::try_from(group_delay).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// Group delay in samples at the filter's (higher) rate: exact for a
+    /// symmetric linear-phase FIR, the center tap's index.
+    ///
+    /// See <https://en.wikipedia.org/wiki/Group_delay_and_phase_delay>.
     #[must_use]
     pub fn group_delay(&self) -> u32 {
-        ((self.taps.len() - 1) / 2) as u32
+        self.group_delay
     }
 
-    /// Push one input sample through the filter, returning the
-    /// corresponding output sample (delayed by [`Self::group_delay`]
-    /// samples relative to the input).
-    pub fn process_sample(&mut self, x: f64) -> f64 {
-        let len = self.delay.len();
-        self.delay[self.pos] = x;
-
-        let mut acc = 0.0_f64;
-        for (i, &tap) in self.taps.iter().enumerate() {
-            let idx = (self.pos + len - i) % len;
-            acc += tap * self.delay[idx];
+    /// Upsample `src` by 2 into `dst` (`2 * src.len()` long): zero-stuff,
+    /// lowpass, and scale by 2 for the amplitude zero-stuffing halves.
+    ///
+    /// Output `2n` is the dot product over the nonzero taps; output
+    /// `2n + 1` meets only the center tap, so it is the input delayed.
+    ///
+    /// <https://www.earlevel.com/main/2010/12/11/a-closer-look-at-upsampling-filters/>
+    pub fn upsample(&mut self, src: &[f32], dst: &mut [f32]) {
+        debug_assert_eq!(dst.len(), src.len() * 2);
+        let center_delay = (self.group_delay as usize - 1) / 2;
+        for (&x, out) in src.iter().zip(dst.as_chunks_mut::<2>().0) {
+            let window = self.long.push(x);
+            out[0] = 2.0 * dot(window, &self.taps);
+            out[1] = window[window.len() - 1 - center_delay];
         }
-
-        self.pos = (self.pos + 1) % len;
-        acc
     }
 
-    /// Clears the delay line and resets the write position, so the
-    /// filter starts a fresh activation with no leftover history
-    /// from a prior sample rate / block size.
+    /// Lowpass `src` and keep every other sample into `dst`
+    /// (`src.len() / 2` long), removing what would alias below the new
+    /// Nyquist.
+    ///
+    /// Of each pair, the even sample meets the nonzero taps and the odd
+    /// one only the center tap.
+    pub fn downsample(&mut self, src: &[f32], dst: &mut [f32]) {
+        debug_assert_eq!(src.len(), dst.len() * 2);
+        let center_delay = (self.group_delay as usize).div_ceil(2);
+        for (pair, out) in src.as_chunks::<2>().0.iter().zip(dst.iter_mut()) {
+            let odd = self.odd.push(pair[1]);
+            let delayed = odd[odd.len() - 1 - center_delay];
+            *out = dot(self.long.push(pair[0]), &self.taps) + 0.5 * delayed;
+        }
+    }
+
+    /// Clears the filter's history, so the next block starts from
+    /// silence. Doesn't allocate.
     pub fn reset(&mut self) {
-        self.delay.fill(0.0);
-        self.pos = 0;
+        self.long.clear();
+        self.odd.clear();
     }
 }
 
@@ -144,79 +229,124 @@ impl HalfbandFilter {
 mod tests {
     use super::*;
 
-    #[test]
-    #[allow(clippy::float_cmp)] // exact zero is the property under test, not a tolerance check
-    fn even_offset_taps_are_exactly_zero() {
-        let f = HalfbandFilter::design(15);
-        let center = 7;
-        for (n, &tap) in f.taps.iter().enumerate() {
-            let k = n as isize - center as isize;
-            if k != 0 && k % 2 == 0 {
-                assert_eq!(tap, 0.0, "tap at offset {k} (n={n}) should be exactly zero");
-            }
-        }
+    /// The dense convolution the polyphase filter must match.
+    fn dense_fir(taps: &[f64], input: &[f64]) -> Vec<f64> {
+        (0..input.len())
+            .map(|n| {
+                taps.iter()
+                    .enumerate()
+                    .take(n + 1)
+                    .map(|(j, &c)| c * input[n - j])
+                    .sum()
+            })
+            .collect()
+    }
+
+    fn signal(len: usize) -> Vec<f32> {
+        // Deterministic and broadband: a few incommensurate sines.
+        (0..len)
+            .map(|i| {
+                let t = i as f32;
+                (0.31 * t).sin() + 0.5 * (1.7 * t).sin() + 0.25 * (2.9 * t).cos()
+            })
+            .collect()
     }
 
     #[test]
-    fn center_tap_is_close_to_half() {
-        // Windowed, so not exactly 0.5, but the window is 1.0 at
-        // its own center by construction.
-        let f = HalfbandFilter::design(15);
-        assert!((f.taps[7] - 0.5).abs() < 1e-12);
+    #[allow(clippy::float_cmp)] // exact zero is the property under test
+    fn odd_offset_taps_are_the_only_nonzero_ones() {
+        let dense = design_taps(15);
+        let center = 7;
+        for (n, &tap) in dense.iter().enumerate() {
+            let k = n as isize - center as isize;
+            if k != 0 && k % 2 == 0 {
+                assert_eq!(tap, 0.0, "tap at offset {k} should be exactly zero");
+            } else {
+                assert!(tap != 0.0, "tap at offset {k} should be nonzero");
+            }
+        }
+        assert!((dense[center] - 0.5).abs() < 1e-12);
     }
 
     #[test]
     fn taps_are_symmetric() {
-        let f = HalfbandFilter::design(31);
-        let n = f.taps.len();
+        let dense = design_taps(31);
+        let n = dense.len();
         for i in 0..n {
-            assert!(
-                (f.taps[i] - f.taps[n - 1 - i]).abs() < 1e-15,
-                "tap {i} and {} should be mirror-symmetric",
-                n - 1 - i
-            );
+            assert!((dense[i] - dense[n - 1 - i]).abs() < 1e-15);
         }
+    }
+
+    #[test]
+    fn dc_gain_is_close_to_unity() {
+        let sum: f64 = design_taps(31).iter().sum();
+        assert!((sum - 1.0).abs() < 1e-3, "DC gain sum = {sum}");
     }
 
     #[test]
     fn group_delay_matches_center_index() {
         assert_eq!(HalfbandFilter::design(15).group_delay(), 7);
-        assert_eq!(HalfbandFilter::design(31).group_delay(), 15);
         assert_eq!(HalfbandFilter::design(63).group_delay(), 31);
     }
 
     #[test]
-    fn dc_gain_is_close_to_unity() {
-        // A lowpass should pass DC (0 Hz) with ~unity gain: sum of
-        // taps ~= 1.0.
-        let f = HalfbandFilter::design(31);
-        let sum: f64 = f.taps.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-3, "DC gain sum = {sum}");
+    #[should_panic(expected = "4k + 3 taps")]
+    fn other_lengths_panic() {
+        let _ = HalfbandFilter::design(17);
+    }
+
+    /// Polyphase upsampling equals zero-stuffing by 2 (scaled by 2) and
+    /// running the dense filter.
+    #[test]
+    fn upsample_matches_the_dense_filter() {
+        for taps in [3, 7, 19, 63] {
+            let x = signal(200);
+            let mut f = HalfbandFilter::design(taps);
+            let mut got = vec![0.0; 400];
+            f.upsample(&x[..120], &mut got[..240]);
+            f.upsample(&x[120..], &mut got[240..]); // across a block edge
+            let stuffed: Vec<f64> = x.iter().flat_map(|&s| [2.0 * f64::from(s), 0.0]).collect();
+            let want = dense_fir(&design_taps(taps), &stuffed);
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert!(
+                    (f64::from(*g) - w).abs() < 1e-5,
+                    "{taps} taps, sample {i}: {g} vs {w}"
+                );
+            }
+        }
+    }
+
+    /// Polyphase downsampling equals the dense filter's even outputs.
+    #[test]
+    fn downsample_matches_the_dense_filter() {
+        for taps in [3, 7, 19, 63] {
+            let x = signal(400);
+            let mut f = HalfbandFilter::design(taps);
+            let mut got = vec![0.0; 200];
+            f.downsample(&x[..240], &mut got[..120]);
+            f.downsample(&x[240..], &mut got[120..]);
+            let wide: Vec<f64> = x.iter().map(|&s| f64::from(s)).collect();
+            let want: Vec<f64> = dense_fir(&design_taps(taps), &wide)
+                .into_iter()
+                .step_by(2)
+                .collect();
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert!(
+                    (f64::from(*g) - w).abs() < 1e-5,
+                    "{taps} taps, sample {i}: {g} vs {w}"
+                );
+            }
+        }
     }
 
     #[test]
-    #[should_panic(expected = "odd tap count")]
-    fn even_tap_count_panics() {
-        let _ = HalfbandFilter::design(16);
-    }
-
-    #[test]
-    fn impulse_response_matches_taps() {
-        // Feeding a unit impulse through the filter should read
-        // back the (time-reversed via convolution, but this filter
-        // is symmetric so it doesn't matter) tap coefficients.
-        let num_taps = 15;
-        let mut f = HalfbandFilter::design(num_taps);
-        let mut out = Vec::with_capacity(num_taps);
-        out.push(f.process_sample(1.0));
-        for _ in 1..num_taps {
-            out.push(f.process_sample(0.0));
-        }
-        for (i, (&out_i, &tap_i)) in out.iter().zip(f.taps.iter()).enumerate() {
-            assert!(
-                (out_i - tap_i).abs() < 1e-12,
-                "impulse output[{i}] = {out_i}, expected tap {tap_i}"
-            );
-        }
+    #[allow(clippy::float_cmp)] // silence in, exact silence out
+    fn reset_clears_the_history() {
+        let mut f = HalfbandFilter::design(19);
+        let mut out = vec![0.0; 64];
+        f.upsample(&signal(32), &mut out);
+        f.reset();
+        f.upsample(&[0.0; 32], &mut out);
+        assert!(out.iter().all(|&s| s == 0.0));
     }
 }
