@@ -67,8 +67,9 @@ pollster = "0.4"
 keyboard-types = "0.7"
 # The system clipboard behind Slint's copy and paste. X11 only on Linux:
 # baseview's windows are X11, so the Wayland backend - and the smithay
-# stack it pulls in - would never be used. iOS keeps Slint's own
-# clipboard; copypasta has no iOS backend there, only a no-op one.
+# stack it pulls in - would never be used. Not on iOS, where copypasta
+# has only a no-op backend: copy and paste there fall back to Slint's
+# defaults for a custom platform, which are no-ops too.
 copypasta = { version = "0.10", default-features = false, features = ["x11"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
