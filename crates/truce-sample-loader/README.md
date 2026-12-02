@@ -7,9 +7,11 @@ truce plugins, off the audio thread.
 samples, deinterleaved, plus the file's native sample rate. The file's
 contents pick the decoder, not its extension. `hound` reads WAV by
 default; enable the `symphonia` feature for AIFF, FLAC, MP3, and AAC in
-MP4. MP3's encoder delay and padding are trimmed, but AAC's aren't:
-decoded AAC starts with the encoder's priming silence (1,024 to 2,112
-frames), which for an impulse response is added latency.
+MP4. MP3's encoder delay and padding are trimmed when the file has a
+Xing/LAME header, which most encoders write; without one they stay.
+AAC's aren't trimmed: decoded AAC starts with the encoder's priming
+silence (1,024 to 2,112 frames). For an impulse response that's added
+latency, so prefer WAV, FLAC, or a tagged MP3.
 
 `resample_linear` is a separate step, so the caller controls when
 resampling happens, and whether it happens at all. It interpolates

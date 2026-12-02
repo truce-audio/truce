@@ -140,6 +140,22 @@ fn a_non_wav_named_wav_is_unsupported() {
     ));
 }
 
+/// A header declaring far more audio than the file holds - here about
+/// 4 GB in a few dozen bytes - is a quick error, not an allocation of
+/// what it declares (which can abort the process).
+#[test]
+fn a_wav_header_that_lies_about_its_length_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("liar.wav");
+    write_test_wav(&path, 48_000, 2, &[0.25, -0.25]);
+    let mut bytes = std::fs::read(&path).unwrap();
+    // The `data` chunk's size is the u32 after its id.
+    let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 4;
+    bytes[data..data + 4].copy_from_slice(&0xFFFF_FFF0_u32.to_le_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    assert!(decode_file(&path).is_err());
+}
+
 #[test]
 fn missing_file_is_err_not_panic() {
     let result = decode_file(std::path::Path::new("/nonexistent/path/does-not-exist.wav"));
@@ -194,6 +210,43 @@ mod symphonia_tests {
         file.extend_from_slice(&(body.len() as u32).to_be_bytes());
         file.extend_from_slice(&body);
         std::fs::write(path, file).unwrap();
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    /// Where `samples`' largest-magnitude sample is.
+    fn onset(samples: &[f32]) -> usize {
+        samples
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .unwrap()
+            .0
+    }
+
+    /// An MP3 with a Xing/LAME header (most encoders write one) decodes
+    /// gapless: the 4,800-frame source with an impulse at frame 1,000
+    /// comes back at its own length and timing, not shifted and padded
+    /// by the encoder's delay.
+    #[test]
+    fn mp3_decodes_gapless() {
+        let decoded = decode_file(&fixture("impulse_at_1000.mp3")).unwrap();
+        assert_eq!(decoded.sample_rate, 48_000.0);
+        assert_eq!(decoded.channels[0].len(), 4_800);
+        assert!(onset(&decoded.channels[0]).abs_diff(1_000) <= 2);
+    }
+
+    /// Without that header there's nothing to trim by: the delay and
+    /// padding stay (the documented caveat).
+    #[test]
+    fn mp3_without_a_lame_header_keeps_its_padding() {
+        let decoded = decode_file(&fixture("impulse_at_1000_no_tag.mp3")).unwrap();
+        assert!(decoded.channels[0].len() > 4_800);
+        assert!(onset(&decoded.channels[0]) > 1_500);
     }
 
     /// An AIFF named `.wav` reaches symphonia by its contents, instead of

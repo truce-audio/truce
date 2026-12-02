@@ -58,7 +58,9 @@ fn wav_error(e: hound::Error) -> DecodeError {
 /// file decodes with `hound` whatever it's named (`.wav`, `.wave`,
 /// `.bwf`, none), and anything else needs the `symphonia` feature, which
 /// reads AIFF, FLAC, MP3 and AAC in MP4. MP3's encoder delay and padding
-/// are trimmed. AAC's aren't - symphonia doesn't trim them for MP4 - so
+/// are trimmed when the file has a Xing/LAME header, which most encoders
+/// write; without one there's nothing to trim by, and they stay. AAC's
+/// aren't trimmed - symphonia doesn't for MP4 - so
 /// decoded AAC starts with the encoder's priming silence (1,024 frames
 /// from most encoders, 2,112 from Apple's) and runs that much longer.
 /// For an impulse response that's added latency: prefer WAV, FLAC or MP3.
@@ -114,7 +116,13 @@ fn decode_wav(path: &Path) -> Result<DecodedAudio, DecodeError> {
     // The header gives the length, so each channel is allocated once, at
     // its final size, and written in place - not built in a `Vec` and
     // copied into an `Arc`, which would hold two copies at the peak.
-    let frames = reader.duration() as usize;
+    // The header can lie, though: a 48-byte file can declare gigabytes.
+    // So the length is capped by what the file could actually hold; a
+    // file shorter than its header then fails reading its samples, having
+    // allocated no more than its own size.
+    let bytes_per_frame = num_channels * usize::from(spec.bits_per_sample.div_ceil(8).max(1));
+    let file_len = usize::try_from(std::fs::metadata(path)?.len()).unwrap_or(usize::MAX);
+    let frames = (reader.duration() as usize).min(file_len / bytes_per_frame);
     let mut channels: Vec<Arc<[f32]>> = (0..num_channels)
         .map(|_| std::iter::repeat_n(0.0, frames).collect())
         .collect();
