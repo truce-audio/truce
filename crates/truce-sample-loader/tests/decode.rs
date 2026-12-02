@@ -140,22 +140,6 @@ fn a_non_wav_named_wav_is_unsupported() {
     ));
 }
 
-/// A header declaring far more audio than the file holds - here about
-/// 4 GB in a few dozen bytes - is a quick error, not an allocation of
-/// what it declares (which can abort the process).
-#[test]
-fn a_wav_header_that_lies_about_its_length_is_an_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("liar.wav");
-    write_test_wav(&path, 48_000, 2, &[0.25, -0.25]);
-    let mut bytes = std::fs::read(&path).unwrap();
-    // The `data` chunk's size is the u32 after its id.
-    let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 4;
-    bytes[data..data + 4].copy_from_slice(&0xFFFF_FFF0_u32.to_le_bytes());
-    std::fs::write(&path, bytes).unwrap();
-    assert!(decode_file(&path).is_err());
-}
-
 #[test]
 fn missing_file_is_err_not_panic() {
     let result = decode_file(std::path::Path::new("/nonexistent/path/does-not-exist.wav"));

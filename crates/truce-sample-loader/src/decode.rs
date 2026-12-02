@@ -118,8 +118,10 @@ fn decode_wav(path: &Path) -> Result<DecodedAudio, DecodeError> {
     // copied into an `Arc`, which would hold two copies at the peak.
     // The header can lie, though: a 48-byte file can declare gigabytes.
     // So the length is capped by what the file could actually hold; a
-    // file shorter than its header then fails reading its samples, having
-    // allocated no more than its own size.
+    // file shorter than its header then fails reading its samples. The
+    // buffers are bounded by the file's real frame count: as `f32`s, up
+    // to 4x the file's size for 8-bit audio, 2x for 16-bit, about the
+    // same for 32-bit.
     let bytes_per_frame = num_channels * usize::from(spec.bits_per_sample.div_ceil(8).max(1));
     let file_len = usize::try_from(std::fs::metadata(path)?.len()).unwrap_or(usize::MAX);
     let frames = (reader.duration() as usize).min(file_len / bytes_per_frame);
