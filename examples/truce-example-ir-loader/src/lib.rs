@@ -112,8 +112,6 @@ pub struct LoaderShared {
     done: AtomicU64,
     /// How the latest handled request ended, for the editor.
     status: AtomicCell<Status>,
-    /// Stops the loader thread.
-    shutdown: AtomicBool,
 }
 
 impl Default for LoaderShared {
@@ -125,7 +123,6 @@ impl Default for LoaderShared {
             wanted_rate: AtomicCell::new(44_100.0),
             done: AtomicU64::new(0),
             status: AtomicCell::new(Status::default()),
-            shutdown: AtomicBool::new(false),
         }
     }
 }
@@ -232,19 +229,24 @@ fn path_hash(path: &str) -> u64 {
 /// The plugin's own thread for decoding. Joined when the DSP state drops,
 /// so it never outlives the plugin's code.
 pub struct LoaderThread {
-    shared: Arc<LoaderShared>,
+    /// This thread's own stop flag - not one in the params, which outlive
+    /// the state: a hot reload drops the old state and builds a new one
+    /// over the same params, and a flag the old one set there would stop
+    /// the new thread too.
+    shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl LoaderThread {
     fn spawn(shared: Arc<LoaderShared>, path: Arc<RwLock<String>>) -> Self {
-        let thread_shared = Arc::clone(&shared);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let thread_shutdown = Arc::clone(&shutdown);
         let handle = thread::Builder::new()
             .name("truce-ir-loader".into())
-            .spawn(move || run_loader(&thread_shared, &path))
+            .spawn(move || run_loader(&shared, &path, &thread_shutdown))
             .expect("spawn the IR loader thread");
         Self {
-            shared,
+            shutdown,
             handle: Some(handle),
         }
     }
@@ -260,7 +262,7 @@ impl LoaderThread {
 
 impl Drop for LoaderThread {
     fn drop(&mut self) {
-        self.shared.shutdown.store(true, Ordering::Release);
+        self.shutdown.store(true, Ordering::Release);
         self.wake();
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
@@ -270,8 +272,8 @@ impl Drop for LoaderThread {
 
 /// The loader thread: free what the audio thread hands back, then
 /// decode the latest request, if one is outstanding.
-fn run_loader(shared: &LoaderShared, path: &RwLock<String>) {
-    while !shared.shutdown.load(Ordering::Acquire) {
+fn run_loader(shared: &LoaderShared, path: &RwLock<String>, shutdown: &AtomicBool) {
+    while !shutdown.load(Ordering::Acquire) {
         while shared.discard.pop().is_some() {}
 
         let generation = shared.wanted.load(Ordering::Acquire);
@@ -342,7 +344,16 @@ impl Default for IrLoaderDspState {
 }
 
 impl IrLoaderDspState {
+    /// Attach to `params`' loader state: start this state's loader thread,
+    /// and continue the generations the params have seen. A hot reload
+    /// builds a fresh state over params that already counted some; from 0,
+    /// every new request would trail them and stay "loading" forever.
     fn ensure_loader(&mut self, params: &IrLoaderParams) {
+        let shared = &params.loader;
+        self.generation = self
+            .generation
+            .max(shared.wanted.load(Ordering::Acquire))
+            .max(shared.done.load(Ordering::Acquire));
         if self.loader.is_none() {
             self.loader = Some(LoaderThread::spawn(
                 Arc::clone(&params.loader),
@@ -665,7 +676,11 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
-            let params = IrLoaderParams::new();
+            Self::new_over(IrLoaderParams::new())
+        }
+
+        /// A runner with a fresh DSP state over existing `params`.
+        fn new_over(params: IrLoaderParams) -> Self {
             let runner = truce_test::BlockRunner::<IrLoader>::new(&params).sample_rate(RATE);
             Self { params, runner }
         }
@@ -923,6 +938,28 @@ mod tests {
         IrLoader::reset(&mut state, &params, &AudioConfig::new(96_000.0, 64));
         assert_eq!(state.ir.len(), 0);
         assert_eq!(params.loader.error(), Some(LoadError::Io));
+    }
+
+    /// A hot reload drops the DSP state and builds a new one over the same
+    /// params. The new state's loader runs, and its requests are newer
+    /// than the old state's, so a new path loads.
+    #[test]
+    fn a_state_rebuilt_over_the_same_params_still_loads() {
+        let params = IrLoaderParams::new();
+        params.ir_file_path.set(&fixture_path());
+        let mut state = IrLoader::init(&params, &InitContext::new(None));
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(RATE, 64));
+        assert_eq!(state.ir.len(), 1);
+        drop(state);
+
+        let mut rig = Rig::new_over(params);
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other.wav");
+        write_wav(&other, 48_000, &vec![0.0; 2_400]);
+        rig.params.ir_file_path.set(&other.display().to_string());
+        rig.settle();
+        assert_eq!(rig.ir_len(), Some(2_400));
+        assert!(!rig.params.loader.loading());
     }
 
     /// The IR is resampled to the host's rate: the 48 kHz fixture's
