@@ -207,6 +207,18 @@ fn load(path: &str, sample_rate: f64) -> Result<Vec<Arc<[f32]>>, LoadError> {
         .map_err(|_| LoadError::SampleRate)
 }
 
+/// The extensions Browse offers: WAV under its usual names, and the
+/// formats the `symphonia` feature adds. Decoding goes by the file's
+/// contents, so this only filters the dialog.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn ir_extensions() -> Vec<&'static str> {
+    let mut extensions = vec!["wav", "wave", "bwf"];
+    if cfg!(feature = "symphonia") {
+        extensions.extend(["aif", "aiff", "flac", "mp3", "m4a", "mp4"]);
+    }
+    extensions
+}
+
 /// A hash of `path`, so `process` can notice it change without copying
 /// it. Hashing a `str` doesn't allocate.
 fn path_hash(path: &str) -> u64 {
@@ -263,34 +275,37 @@ fn run_loader(shared: &LoaderShared, path: &RwLock<String>) {
         while shared.discard.pop().is_some() {}
 
         let generation = shared.wanted.load(Ordering::Acquire);
-        if generation == shared.done.load(Ordering::Acquire) {
+        // `>=`, not `==`: `reset` raises `done` just before `wanted`, and
+        // in between there's nothing to do either.
+        if shared.done.load(Ordering::Acquire) >= generation {
             thread::park_timeout(LOADER_IDLE);
             continue;
         }
         let sample_rate = shared.wanted_rate.load();
         let path = path.read().map(|p| p.clone()).unwrap_or_default();
         let result = load(&path, sample_rate);
+
+        // Deliver before marking it done, so `loading()` stays true until
+        // the result is in `ready` - never a moment with neither. A result
+        // a newer request superseded while it decoded is dropped here,
+        // off the audio thread.
+        if shared.wanted.load(Ordering::Acquire) == generation {
+            shared.status.store(Status {
+                generation,
+                error: result.as_ref().err().copied(),
+            });
+            if let Ok(channels) = result {
+                // Displaces an older IR `process` hasn't taken yet, which
+                // drops here.
+                let _ = shared.ready.force_push(DecodedIr {
+                    channels,
+                    generation,
+                });
+            }
+        }
         // `fetch_max`: `reset` may have marked a newer generation done
         // while this one decoded, and `done` mustn't move back to it.
         shared.done.fetch_max(generation, Ordering::AcqRel);
-
-        // Superseded while decoding: drop it here, off the audio thread,
-        // and move on to the newer request.
-        if shared.wanted.load(Ordering::Acquire) != generation {
-            continue;
-        }
-        shared.status.store(Status {
-            generation,
-            error: result.as_ref().err().copied(),
-        });
-        if let Ok(channels) = result {
-            // Displaces an older IR `process` hasn't taken yet, which
-            // drops here.
-            let _ = shared.ready.force_push(DecodedIr {
-                channels,
-                generation,
-            });
-        }
     }
 }
 
@@ -381,7 +396,8 @@ impl PluginLogic for IrLoader {
         let shared = &params.loader;
         let path = params.ir_file_path.get();
         let hash = path_hash(&path);
-        if hash == state.path_hash && config.sample_rate.to_bits() == state.sample_rate.to_bits() {
+        let rate_changed = config.sample_rate.to_bits() != state.sample_rate.to_bits();
+        if hash == state.path_hash && !rate_changed {
             return;
         }
         // The new generation makes any result in flight stale; drop one
@@ -397,7 +413,14 @@ impl PluginLogic for IrLoader {
                 state.ir = ir;
                 None
             }
-            Err(e) => Some(e),
+            Err(e) => {
+                // The live IR was resampled for the old rate; keeping it
+                // would play it at the wrong speed.
+                if rate_changed {
+                    state.ir = Vec::new();
+                }
+                Some(e)
+            }
         };
         shared.status.store(Status { generation, error });
     }
@@ -491,24 +514,38 @@ impl IrLoaderUi {
 
     /// Browse: an off-thread file dialog (rfd's picker panics on this
     /// thread) that writes the chosen path. A click while one is open
-    /// does nothing.
+    /// does nothing. Clear empties the path, which unloads the IR.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn path_picker(&mut self, ui: &mut egui::Ui, ctx: &PluginContext<IrLoaderParams>) {
         let open = self.dialog.as_ref().is_some_and(|d| !d.is_finished());
-        if ui
-            .add_enabled(!open, egui::Button::new("Browse..."))
-            .clicked()
-        {
-            let params = ctx.params().clone();
-            self.dialog = Some(thread::spawn(move || {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Audio", &["wav"])
-                    .pick_file()
-                {
-                    params.ir_file_path.set(&path.display().to_string());
-                }
-            }));
-        }
+        let has_path = ctx
+            .params()
+            .ir_file_path
+            .0
+            .read()
+            .is_ok_and(|p| !p.is_empty());
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!open, egui::Button::new("Browse..."))
+                .clicked()
+            {
+                let params = ctx.params().clone();
+                self.dialog = Some(thread::spawn(move || {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Audio", &ir_extensions())
+                        .pick_file()
+                    {
+                        params.ir_file_path.set(&path.display().to_string());
+                    }
+                }));
+            }
+            if ui
+                .add_enabled(has_path, egui::Button::new("Clear"))
+                .clicked()
+            {
+                ctx.params().ir_file_path.set("");
+            }
+        });
     }
 
     /// No native dialog on Linux: type the path and press Enter.
@@ -866,6 +903,26 @@ mod tests {
         assert!(shared.loading());
         state.claim_for_sync_load(shared, RATE);
         assert!(!shared.loading());
+    }
+
+    /// A reload at a new rate that fails - the file is gone - drops the
+    /// IR resampled for the old rate rather than play it at the wrong
+    /// speed.
+    #[test]
+    fn a_failed_reload_at_a_new_rate_drops_the_old_ir() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ir.wav");
+        write_wav(&path, 48_000, &vec![0.0; 4_800]);
+        let params = IrLoaderParams::new();
+        params.ir_file_path.set(&path.display().to_string());
+        let mut state = IrLoader::init(&params, &InitContext::new(None));
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(RATE, 64));
+        assert_eq!(state.ir.first().map(|ch| ch.len()), Some(4_800));
+
+        std::fs::remove_file(&path).unwrap();
+        IrLoader::reset(&mut state, &params, &AudioConfig::new(96_000.0, 64));
+        assert_eq!(state.ir.len(), 0);
+        assert_eq!(params.loader.error(), Some(LoadError::Io));
     }
 
     /// The IR is resampled to the host's rate: the 48 kHz fixture's

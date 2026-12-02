@@ -26,6 +26,9 @@ aax = ["dep:truce-aax"]
 au = ["dep:truce-au"]
 standalone = ["dep:truce-standalone"]
 shell = ["truce/shell"]
+# AIFF, FLAC, MP3 and AAC as well as WAV (decoding goes by content;
+# this also widens the Browse filter).
+symphonia = ["truce-sample-loader/symphonia"]
 # Real-time allocation checking for the tests (dev/test only).
 rt-paranoid = ["truce/rt-paranoid"]
 
