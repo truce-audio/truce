@@ -498,6 +498,10 @@ pub(crate) fn emit_aax_bundle(
             vendor_id = config.vendor.id,
         );
         fs_ctx::write(contents.join("Info.plist"), plist)?;
+        // PkgInfo carries the TDMw signature/type, mirroring the
+        // plist's CFBundlePackageType. Must land before the codesign
+        // seal so the signature covers it.
+        fs_ctx::write(contents.join("PkgInfo"), "TDMw????")?;
 
         // Apple codesign against `target/bundles/` - user-owned, no
         // sudo needed. PACE wraps this signature in a separate
