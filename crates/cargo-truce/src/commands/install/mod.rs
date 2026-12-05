@@ -599,6 +599,12 @@ pub(crate) fn install_clap(
             run_sudo("cp", &[dylib.as_os_str(), dst_dylib.as_os_str()])?;
             let dst_plist = contents.join("Info.plist");
             run_sudo("cp", &[OsStr::new(&plist_tmp), dst_plist.as_os_str()])?;
+            // PkgInfo mirrors the plist's BNDL package type; emit via a
+            // temp file + sudo cp, matching the VST2 path below.
+            let pkginfo_tmp = tmp_manifests().join(format!("{}_clap.pkginfo", p.bundle_id));
+            fs_ctx::write(&pkginfo_tmp, "BNDL????")?;
+            let dst_pkginfo = contents.join("PkgInfo");
+            run_sudo("cp", &[pkginfo_tmp.as_os_str(), dst_pkginfo.as_os_str()])?;
         } else {
             if bundle.exists() && !bundle.is_dir() {
                 fs::remove_file(&bundle)?;
@@ -606,6 +612,7 @@ pub(crate) fn install_clap(
             fs_ctx::create_dir_all(&macos_dir)?;
             fs_ctx::copy(&dylib, macos_dir.join(&exec_name))?;
             fs_ctx::copy(&plist_tmp, contents.join("Info.plist"))?;
+            fs_ctx::write(contents.join("PkgInfo"), "BNDL????")?;
         }
 
         // Presets are part of the bundle's sealed Resources - they
@@ -711,10 +718,17 @@ fn install_vst3(
             run_sudo("cp", &[dylib.as_os_str(), dst_dylib.as_os_str()])?;
             let dst_plist = contents.join("Info.plist");
             run_sudo("cp", &[OsStr::new(&plist_tmp), dst_plist.as_os_str()])?;
+            // PkgInfo mirrors the plist's BNDL package type; emit via a
+            // temp file + sudo cp, matching the VST2 path.
+            let pkginfo_tmp = tmp_manifests().join(format!("{}_vst3.pkginfo", p.bundle_id));
+            fs_ctx::write(&pkginfo_tmp, "BNDL????")?;
+            let dst_pkginfo = contents.join("PkgInfo");
+            run_sudo("cp", &[pkginfo_tmp.as_os_str(), dst_pkginfo.as_os_str()])?;
         } else {
             fs_ctx::create_dir_all(&macos_dir)?;
             fs_ctx::copy(&dylib, macos_dir.join(&exec_name))?;
             fs_ctx::copy(&plist_tmp, contents.join("Info.plist"))?;
+            fs_ctx::write(contents.join("PkgInfo"), "BNDL????")?;
         }
 
         codesign_bundle(
@@ -1028,6 +1042,16 @@ fn install_au(
         run_sudo("cp", &[OsStr::new(&plist_tmp), info_plist.as_os_str()])?;
     } else {
         fs_ctx::copy(&plist_tmp, &info_plist)?;
+    }
+
+    // PkgInfo mirrors the plist's BNDL package type.
+    if scope.needs_sudo() {
+        let pkginfo_tmp = tmp_manifests().join(format!("{}_au.pkginfo", p.bundle_id));
+        fs_ctx::write(&pkginfo_tmp, "BNDL????")?;
+        let dst_pkginfo = contents.join("PkgInfo");
+        run_sudo("cp", &[pkginfo_tmp.as_os_str(), dst_pkginfo.as_os_str()])?;
+    } else {
+        fs_ctx::write(contents.join("PkgInfo"), "BNDL????")?;
     }
 
     // The shim's kAudioUnitProperty_FactoryPresets handler enumerates

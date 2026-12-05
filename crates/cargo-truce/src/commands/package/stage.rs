@@ -279,6 +279,7 @@ fn stage_clap_macos(
         exec_name = xml_escape(&exec_name),
     );
     fs::write(bundle.join("Contents/Info.plist"), &plist)?;
+    fs::write(bundle.join("Contents/PkgInfo"), "BNDL????")?;
     // Presets are part of the bundle's sealed Resources - emit before
     // codesign so the signature covers them.
     if let Some(fp) = presets::load_factory_presets(root, p, config)? {
@@ -395,6 +396,7 @@ fn stage_vst3_macos(root: &Path, p: &PluginDef, config: &Config, bundle: &Path) 
         exec_name = xml_escape(&exec_name),
     );
     fs::write(bundle.join("Contents/Info.plist"), &plist)?;
+    fs::write(bundle.join("Contents/PkgInfo"), "BNDL????")?;
     codesign_bundle(
         bundle.to_str().unwrap(),
         &crate::application_identity(),
@@ -610,6 +612,7 @@ pub(crate) fn stage_au2(root: &Path, p: &PluginDef, config: &Config, staging: &P
         au_version = truce_utils::version_word(&version),
     );
     fs::write(bundle.join("Contents/Info.plist"), &plist)?;
+    fs::write(bundle.join("Contents/PkgInfo"), "BNDL????")?;
     // The shim's kAudioUnitProperty_FactoryPresets handler enumerates
     // these from the sealed bundle - emit before codesign.
     if let Some(fp) = presets::load_factory_presets(root, p, config)? {
