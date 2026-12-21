@@ -7,10 +7,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use copypasta::ClipboardProvider;
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
-use slint::platform::{Platform, PlatformError};
+use slint::platform::{Clipboard, Platform, PlatformError};
 
 // Baseview parent-window bridge + wgpu surface constructor are
 // desktop-only (iOS doesn't have baseview and creates its own
@@ -42,7 +43,31 @@ thread_local! {
 /// sits well inside a 60fps budget.
 const EDITOR_REPAINT_BUFFER: RepaintBufferType = RepaintBufferType::NewBuffer;
 
-struct TrucePlatform;
+#[derive(Default)]
+struct TrucePlatform {
+    /// System clipboard handle, created on first use and kept for the
+    /// platform's lifetime. On X11 there is no clipboard buffer to copy
+    /// into: the copying client *owns* the selection and serves every later
+    /// paste request itself, from copypasta's background thread. Dropping
+    /// the context right after `set_contents` gives the selection up at
+    /// once, so copied text vanished before anything, this editor
+    /// included, could paste it.
+    clipboard: RefCell<Option<copypasta::ClipboardContext>>,
+}
+
+impl TrucePlatform {
+    fn with_clipboard<R>(
+        &self,
+        f: impl FnOnce(&mut copypasta::ClipboardContext) -> Option<R>,
+    ) -> Option<R> {
+        let mut slot = self.clipboard.borrow_mut();
+        if slot.is_none() {
+            // Creation can fail (no display); retry on the next call.
+            *slot = copypasta::ClipboardContext::new().ok();
+        }
+        f(slot.as_mut()?)
+    }
+}
 
 impl Platform for TrucePlatform {
     fn create_window_adapter(
@@ -51,6 +76,22 @@ impl Platform for TrucePlatform {
         // Return the pre-created window if one was set, otherwise create a new one.
         let window = NEXT_WINDOW.with(|slot| slot.borrow_mut().take());
         Ok(window.unwrap_or_else(|| MinimalSoftwareWindow::new(EDITOR_REPAINT_BUFFER)))
+    }
+
+    fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+        if !matches!(clipboard, Clipboard::DefaultClipboard) {
+            return;
+        }
+
+        self.with_clipboard(|context| context.set_contents(text.to_owned()).ok());
+    }
+
+    fn clipboard_text(&self, clipboard: Clipboard) -> Option<String> {
+        if !matches!(clipboard, Clipboard::DefaultClipboard) {
+            return None;
+        }
+
+        self.with_clipboard(|context| context.get_contents().ok())
     }
 }
 
@@ -85,7 +126,7 @@ pub fn ensure_platform() {
         if state.get().is_some() {
             return;
         }
-        if let Ok(()) = slint::platform::set_platform(Box::new(TrucePlatform)) {
+        if let Ok(()) = slint::platform::set_platform(Box::new(TrucePlatform::default())) {
             state.set(Some(Ok(())));
         } else {
             state.set(Some(Err(())));
