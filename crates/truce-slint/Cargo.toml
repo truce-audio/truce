@@ -52,7 +52,10 @@ raw-window-handle = "0.5"
 bytemuck = { version = "1", features = ["derive"] }
 paste = "1"
 log = "0.4"
-copypasta = "0.10"
+# X11 only on Linux, like baseview. `ClipboardContext` is the X11 one
+# even with copypasta's default `wayland` feature, which would only add
+# the wayland-* stack and its vulnerable quick-xml (RUSTSEC-2026-0194/0195).
+copypasta = { version = "0.10", default-features = false, features = ["x11"] }
 
 # baseview + wgpu + the macOS-only objc helper aren't viable in an
 # iOS App Extension sandbox; baseview doesn't ship an iOS port and
