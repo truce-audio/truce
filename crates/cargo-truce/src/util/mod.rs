@@ -618,7 +618,6 @@ pub(crate) fn read_workspace_version(root: &Path) -> Result<String, crate::Cargo
 /// match the inline plist writers. Pairs with [`truce_utils::version_word`]
 /// for the AU `AudioComponents` version, so a bundle's metadata matches the
 /// version the loaded plugin reports at runtime.
-#[cfg(target_os = "macos")]
 pub(crate) fn plist_version_keys(version: &str) -> String {
     let v = crate::preset_codec::xml_escape(&truce_utils::version_triple(version));
     format!(
